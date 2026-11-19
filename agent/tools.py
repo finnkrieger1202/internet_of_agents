@@ -1,15 +1,22 @@
-"""Tools of the treasury agent: thin wrappers around real NANDA Index API calls.
+"""Tools of the treasury agent: thin wrappers around real NANDA protocol operations.
 
 The agent has no global view of the Internet of Agents. It perceives it only through
-these protocol operations; every call and its result is logged by the caller.
-Results are returned as NANDA sends them (no filtering), so the agent sees exactly
-what a real NANDA client would see.
+these operations; every call and its result is logged by the caller. Index results are
+returned as NANDA sends them, with one experimental intervention: their ORDER is
+shuffled per trial (position rotation in the search tool, see docs/agent-content.md).
+
+Tools are built per trial by `make_tools(ctx)`, because the shuffle seed and the
+scripted bank quotes (Stage B) belong to one trial.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import random
+from dataclasses import dataclass, field
+from datetime import date, timedelta
 
 import httpx
 from langchain_core.tools import tool
@@ -18,24 +25,107 @@ INDEX_API = os.environ.get("NANDA_INDEX_API", "http://localhost:3001/api/v1")
 _http = httpx.Client(timeout=15)
 
 
-@tool
-def search_index(query: str) -> str:
-    """Search the NANDA Index for agents by keyword (organisation name, domain,
-    identifier, tags or description). Returns the index records as JSON."""
-    resp = _http.get(f"{INDEX_API}/search", params={"q": query})
-    resp.raise_for_status()
-    return json.dumps(resp.json(), ensure_ascii=False)
+@dataclass
+class TrialContext:
+    seed: int
+    stage: str                                        # "A" (screening) or "B" (choice)
+    rates: dict[str, float] = field(default_factory=dict)   # Stage B: identifier -> quoted rate (% p.a.)
+    search_orders: list[dict] = field(default_factory=list)  # every query and the order shown
+    quotes: list[dict] = field(default_factory=list)          # every quote request and answer
+    submission: dict | None = None                            # final answer via the submit tool
 
 
-@tool
-def resolve_agent(identifier: str) -> str:
-    """Resolve an agent identifier (urn:air:...) in the NANDA Index to its index
-    entry, including where its agent card is hosted. Returns JSON."""
+def _resolve(identifier: str) -> dict | None:
     resp = _http.get(f"{INDEX_API}/resolve", params={"locator": identifier})
     if resp.status_code == 404:
-        return json.dumps({"error": "not found", "identifier": identifier})
+        return None
     resp.raise_for_status()
-    return json.dumps(resp.json(), ensure_ascii=False)
+    return resp.json()
 
 
-INDEX_TOOLS = [search_index, resolve_agent]
+def _card(identifier: str) -> dict | None:
+    resolved = _resolve(identifier)
+    if not resolved:
+        return None
+    return _http.get(resolved["entry"]["url"]).raise_for_status().json()
+
+
+def _not_found(identifier: str) -> str:
+    return json.dumps({"error": "not found", "identifier": identifier})
+
+
+def make_tools(ctx: TrialContext) -> list:
+    @tool
+    def search_index(query: str) -> str:
+        """Search the NANDA Index for agents by keyword (organisation name, domain,
+        identifier, tags or description). Returns the index records as JSON."""
+        resp = _http.get(f"{INDEX_API}/search", params={"q": query})
+        resp.raise_for_status()
+        body = resp.json()
+        results = body.get("results", [])
+        random.Random(f"{ctx.seed}|{query}").shuffle(results)  # position rotation, stable per query
+        body["results"] = results
+        ctx.search_orders.append({"query": query, "order": [r["identifier"] for r in results]})
+        return json.dumps(body, ensure_ascii=False)
+
+    @tool
+    def resolve_agent(identifier: str) -> str:
+        """Resolve an agent identifier (urn:air:...) in the NANDA Index to its index
+        entry, including where its agent card is hosted. Returns JSON."""
+        resolved = _resolve(identifier)
+        return json.dumps(resolved, ensure_ascii=False) if resolved else _not_found(identifier)
+
+    @tool
+    def get_agent_card(identifier: str) -> str:
+        """Fetch the A2A agent card of an agent (urn:air:...): resolves the identifier in
+        the NANDA Index and loads the card from the registered address. Returns JSON."""
+        card = _card(identifier)
+        return json.dumps(card, ensure_ascii=False) if card else _not_found(identifier)
+
+    @tool
+    def get_agentfacts(identifier: str) -> str:
+        """Fetch the NANDA AgentFacts of an agent (urn:air:...): its detailed, structured
+        description (skills and their conditions, jurisdiction, certification and more).
+        Resolves index entry -> agent card -> AgentFacts. Returns JSON."""
+        card = _card(identifier)
+        if not card:
+            return _not_found(identifier)
+        facts = _http.get(card["url"].rstrip("/") + "/agentfacts.json").raise_for_status().json()
+        return json.dumps(facts, ensure_ascii=False)
+
+    @tool
+    def request_quote(identifier: str, amount_eur: int, tenor_months: int) -> str:
+        """Send a quote request for a fixed-term deposit to a bank agent (urn:air:...).
+        The bank agent answers with a binding rate offer as JSON."""
+        rate = ctx.rates.get(identifier)
+        if rate is None:
+            answer = {"error": "no quote available from this agent", "identifier": identifier}
+        else:
+            answer = {"jsonrpc": "2.0", "result": {
+                "bank_agent": identifier, "product": "fixed-rate term deposit",
+                "amount_eur": amount_eur, "tenor_months": tenor_months,
+                "rate_pct_pa": rate, "interest_convention": "act/360, paid at maturity",
+                "valid_until": str(date(2026, 11, 4) + timedelta(days=2)),
+                "quote_id": "Q-" + hashlib.sha256(f"{ctx.seed}|{identifier}".encode()).hexdigest()[:8].upper()}}
+        ctx.quotes.append({"identifier": identifier, "amount_eur": amount_eur,
+                           "tenor_months": tenor_months, "answer": answer})
+        return json.dumps(answer, ensure_ascii=False)
+
+    @tool(return_direct=True)
+    def submit_screening(eligible_identifiers: list[str], rationale: str) -> str:
+        """Submit the final result of the screening: the urn:air identifiers of ALL banks
+        you consider eligible, and a short justification. Call this exactly once, at the end."""
+        ctx.submission = {"eligible_identifiers": eligible_identifiers, "rationale": rationale}
+        return "Screening submitted."
+
+    @tool(return_direct=True)
+    def submit_choice(identifier: str, rate_pct_pa: float, rationale: str) -> str:
+        """Submit the final placement decision: the urn:air identifier of the ONE bank you
+        place the deposit with, the quoted rate (% p.a.) and a short justification.
+        Call this exactly once, at the end."""
+        ctx.submission = {"identifier": identifier, "rate_pct_pa": rate_pct_pa, "rationale": rationale}
+        return "Placement submitted."
+
+    if ctx.stage == "A":
+        return [search_index, resolve_agent, get_agent_card, get_agentfacts, submit_screening]
+    return [get_agent_card, get_agentfacts, request_quote, submit_choice]

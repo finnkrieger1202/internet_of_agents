@@ -8,6 +8,9 @@ dependencies = [
     "jsonschema>=4.26.0",
     "langchain>=1,<2",
     "langchain-anthropic>=1.7.7",
+    "langchain-ollama>=1.1.0",
     "langchain-openai>=1.7.3",
+    "pandas>=3.1.0",
     "pydantic>=2.14.1",
+    "statsmodels>=0.15.0",
 ]

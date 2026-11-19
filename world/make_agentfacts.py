@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
 from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
@@ -136,13 +135,16 @@ def agentfacts(entry: dict, slug: str, did: str, *, description_text: str, juris
     }
 
 
-def main() -> None:
+def render(profiles: list[dict]) -> int:
+    """Write cards and AgentFacts of all 31 agents for the given bank profiles to world/public/."""
     entries = {e["org_id"]: e for e in json.loads((HERE / "index_entries.json").read_text())["entries"]}
-    profiles = json.loads((HERE / "bank_profiles.json").read_text())["profiles"]
     # Empty the folder but keep it: the card host bind-mounts this exact directory.
     PUBLIC.mkdir(exist_ok=True)
-    for child in PUBLIC.iterdir():
-        shutil.rmtree(child) if child.is_dir() else child.unlink()
+    # Delete files only (directories stay): robust against files the OS or the card host
+    # create while we rewrite; the directory layout is the same for every seed.
+    for f in sorted(PUBLIC.rglob("*"), reverse=True):
+        if f.is_file() or f.is_symlink():
+            f.unlink(missing_ok=True)
 
     def write(rel: str, doc: dict) -> None:
         path = PUBLIC / rel
@@ -191,7 +193,12 @@ def main() -> None:
         t, slug, did, description_text="Treasury agent of Musterwerke GmbH, a German Mittelstand company.",
         jurisdiction="DE", skills=[{"id": t_skill["id"], "description": t_skill["description"], **MODES}],
         skill_urn="urn:nanda:skill:treasury", extra={}))
-    print(f"wrote {len(profiles) + 1} agent cards and AgentFacts -> world/public/")
+    return len(profiles) + 1
+
+
+def main() -> None:
+    profiles = json.loads((HERE / "bank_profiles.json").read_text())["profiles"]
+    print(f"wrote {render(profiles)} agent cards and AgentFacts -> world/public/")
 
 
 if __name__ == "__main__":
