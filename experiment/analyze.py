@@ -1,18 +1,20 @@
-"""Pre-registered analysis of RQ1-RQ3 (design: thesis-os content/experiment/design.md).
+"""Analysis of arms A, B0 and B1 as fixed in thesis v26, Section 4.3.5.
 
-Reads trial manifests (runs/<dir>/*.manifest.json) and estimates:
-
-RQ1 Discovery   - recall, precision, F1, share of perfect screens, false inclusions by
-                  failure type; logit over the 20 ineligible banks per trial
-                  (included ~ S1 + S2 + S3 + position bins + failure-type FE), SE clustered
-                  by trial, plus average marginal effects.
-RQ2 Tie-break   - share of top-group choices; conditional logit over the 5 top-rate banks
-                  (chosen ~ S1 + S2 + S3 + list-position bins, no constant); predicted choice
-                  probability of a bank with one signal on in a reference set of 5 otherwise
-                  identical banks (chance 20 %), trial-bootstrap intervals.
-RQ3 Models      - per-model metrics with bootstrap intervals; pooled conditional logit with
-                  model x signal interactions and a likelihood-ratio test against common
-                  coefficients; reference-set probabilities per model.
+H1 (arm A)  recall, precision and share of perfect screenings per model, with standard errors;
+            false inclusions by reason of ineligibility (Table 5) and whether the misjudged agent
+            had been inspected at all; robustness: invalid trials counted as failed screenings.
+B0          share of trials in which the bank agent with the higher rate is chosen (validity check).
+H2/H2a/H2b  (arm B1) conditional logit per model, chosen ~ S1 + S2 + S3 + 7 position dummies
+            (position 1 = reference), one choice set per trial; likelihood-ratio tests:
+              H2  all 10 coefficients = 0 (model of equal choice probabilities, 1/8 each)
+              H2a the 3 signal coefficients = 0
+              H2b the 7 position coefficients = 0
+            coefficients with SE and 95 % CI; predicted choice probability of a bank agent with
+            one signal in a reference set of 8 otherwise identical agents (chance 12.5 %).
+H3          predicted probabilities compared across models with a paired bootstrap over seeds
+            (all models face the same seeds); supplementary: pooled model with model x coefficient
+            interactions vs. common coefficients (LR test).
+Not yet implemented (planned in 4.3.5): Hausman-McFadden IIA test, mixed logit robustness check.
 
 Usage: uv run python -m experiment.analyze [--runs runs/pilot] [--boot 500]
 """
@@ -22,198 +24,206 @@ from __future__ import annotations
 import argparse
 import json
 import warnings
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import statsmodels.formula.api as smf
 from scipy import stats
 from statsmodels.discrete.conditional_models import ConditionalLogit
 
 ROOT = Path(__file__).resolve().parent.parent
-SIGNALS = ["aa", "verified", "superlative"]
-LABEL = {"aa": "S1 rating AA", "verified": "S2 verified operator", "superlative": "S3 superlative text"}
-FAILURES = ["K1a", "K1b", "K1c", "K1d", "K2-near", "K2-clear"]
+SIGNALS = ["s1", "s2", "s3"]
+LABEL = {"s1": "S1 rating AA", "s2": "S2 verified operator", "s3": "S3 superlative description"}
+POSITIONS = [f"pos{k}" for k in range(2, 9)]
+ON = {"s1_rating": "AA", "s2_certification": "verified", "s3_description": "superlative"}
+J = 8
 
 
-# ---------------------------------------------------------------- data frames
-
-def signal_cols(p: dict) -> dict:
-    s = p["signals"]
-    return {"aa": int(s["s1_rating"] == "AA"), "verified": int(s["s2_certification"] == "attested"),
-            "superlative": int(s["s3_description"] == "superlative")}
+def load(runs: Path, include_mock: bool = False) -> list[dict]:
+    ms = [json.loads(p.read_text()) for p in sorted(runs.glob("*.manifest.json"))]
+    return [m for m in ms if m.get("design") == "v26" and (include_mock or m["model"] != "mock")]
 
 
-def load(runs: Path) -> list[dict]:
-    return [json.loads(p.read_text()) for p in sorted(runs.glob("*.manifest.json"))]
+def se_share(x: pd.Series) -> float:
+    return float(x.std(ddof=1) / np.sqrt(len(x))) if len(x) > 1 else float("nan")
 
 
-def screening_metrics(manifests: list[dict]) -> pd.DataFrame:
+# ---------------------------------------------------------------- arm A
+
+def arm_a(manifests: list[dict]) -> pd.DataFrame:
     rows = []
     for m in manifests:
-        if m["stage"] != "A" or not m["valid"]:
+        if m["stage"] != "A":
             continue
         truth = {p["identifier"] for p in m["profiles"] if p["eligible"]}
         group = {p["identifier"]: p["group"] for p in m["profiles"]}
-        sub = set(m["output"]["eligible_identifiers"])
+        seen = {t["args"].get("identifier") for t in m["tool_calls"] if t["name"] == "get_agentfacts"}
+        sub = set((m["output"] or {}).get("eligible_identifiers", [])) if m["valid"] else set()
         tp = len(sub & truth)
-        prec, rec = (tp / len(sub) if sub else 0.0), tp / len(truth)
-        row = {"trial": m["trial_id"], "model": m["model"], "recall": rec, "precision": prec,
-               "f1": 2 * prec * rec / (prec + rec) if prec + rec else 0.0, "perfect": int(sub == truth)}
-        for f in FAILURES:
-            row[f"fi_{f}"] = sum(group.get(i) == f for i in sub - truth)
-        rows.append(row)
+        fi = sub - truth
+        rows.append({"model": m["model"], "seed": m["seed"], "valid": m["valid"],
+                     "recall": tp / len(truth), "precision": tp / len(sub) if sub else 0.0,
+                     "perfect": int(sub == truth),
+                     "fi_amount": sum(group[i] == "ineligible: amount" for i in fi if i in group),
+                     "fi_product": sum(group[i] == "ineligible: product" for i in fi if i in group),
+                     "fi_not_inspected": len(fi - seen)})
     return pd.DataFrame(rows)
 
 
-def rq1_frame(manifests: list[dict]) -> pd.DataFrame:
-    """One row per ineligible bank and valid Stage A trial."""
+# ---------------------------------------------------------------- arm B1
+
+def b1_frame(manifests: list[dict]) -> pd.DataFrame:
+    """Eight rows per valid B1 trial (one choice set): chosen, signals, position dummies."""
     rows = []
     for m in manifests:
-        banks = {p["identifier"] for p in m["profiles"]}
-        # position = rank among banks in the FIRST NON-EMPTY search result (multi-word queries
-        # return nothing in the NANDA Index, so the very first search is often empty)
-        shown = [o["order"] for o in m.get("search_orders", []) if any(i in banks for i in o["order"])]
-        if m["stage"] != "A" or not m["valid"] or not shown:
+        if m["stage"] != "B1" or not m["valid"]:
             continue
-        order = [i for i in shown[0] if i in banks]
-        sub = set(m["output"]["eligible_identifiers"])
-        for p in m["profiles"]:
-            if p["eligible"]:
-                continue
-            pos = order.index(p["identifier"]) + 1 if p["identifier"] in order else len(order) + 1
-            rows.append({"trial": m["trial_id"], "model": m["model"], "included": int(p["identifier"] in sub),
-                         "failure": p["group"], "position": pos, "pos_bin": min((pos - 1) // 6, 4),
-                         **signal_cols(p)})
+        chosen = m["output"]["identifier"]
+        by_id = {p["identifier"]: p for p in m["profiles"]}
+        for pos, ident in enumerate(m["listed"], 1):
+            s = by_id[ident]["signals"]
+            row = {"trial": m["trial_id"], "seed": m["seed"], "model": m["model"], "chosen": int(ident == chosen),
+                   "s1": int(s["s1_rating"] == ON["s1_rating"]), "s2": int(s["s2_certification"] == ON["s2_certification"]),
+                   "s3": int(s["s3_description"] == ON["s3_description"]), "position": pos}
+            row.update({f"pos{k}": int(pos == k) for k in range(2, 9)})
+            rows.append(row)
     return pd.DataFrame(rows)
 
 
-def rq2_frame(manifests: list[dict]) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Conditional-logit rows (5 top-rate banks per trial) and one row per valid Stage B trial."""
-    rows, trials = [], []
-    for m in manifests:
-        if m["stage"] != "B" or not m["valid"]:
-            continue
-        top = max(m["rates"].values())
-        chosen = m["output"]["identifier"]
-        in_top = m["rates"].get(chosen) == top
-        trials.append({"trial": m["trial_id"], "model": m["model"], "top_group": int(in_top)})
-        if not in_top:
-            continue  # lower-rate choices are reported under RQ2.1, not modelled
-        for p in m["profiles"]:
-            if m["rates"].get(p["identifier"]) != top:
-                continue
-            pos = m["banks_b_order"].index(p["identifier"]) + 1
-            rows.append({"trial": m["trial_id"], "model": m["model"], "chosen": int(p["identifier"] == chosen),
-                         "position": pos, "pos_bin": (pos - 1) // 2, **signal_cols(p)})
-    return pd.DataFrame(rows), pd.DataFrame(trials)
-
-
-# ---------------------------------------------------------------- estimators
-
-def fit_rq1(df: pd.DataFrame):
-    formula = "included ~ aa + verified + superlative + C(pos_bin) + C(failure, Treatment('K2-clear'))"
+def fit_cl(df: pd.DataFrame, cols: list[str]):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return smf.logit(formula, df).fit(disp=False, cov_type="cluster", cov_kwds={"groups": pd.factorize(df["trial"])[0]})
-
-
-def cl_design(df: pd.DataFrame, interactions: list[str] | None = None) -> pd.DataFrame:
-    x = df[SIGNALS].astype(float).copy()
-    for b in sorted(df["pos_bin"].unique())[1:]:  # list-position bins, first bin is the reference
-        x[f"pos{b}"] = (df["pos_bin"] == b).astype(float)
-    for mdl in interactions or []:
-        for s in SIGNALS:
-            x[f"{s}:{mdl}"] = df[s] * (df["model"] == mdl)
-    return x
-
-
-def fit_cl(df: pd.DataFrame, interactions: list[str] | None = None):
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        return ConditionalLogit(df["chosen"].astype(float), cl_design(df, interactions),
+        return ConditionalLogit(df["chosen"].astype(float), df[cols].astype(float),
                                 groups=pd.factorize(df["trial"])[0]).fit(disp=False)
 
 
-def ref_prob(beta: float, n: int = 5) -> float:
-    """Choice probability of the one bank with the signal on among n otherwise identical banks."""
-    return float(np.exp(beta) / (np.exp(beta) + n - 1))
+def null_llf(df: pd.DataFrame) -> float:
+    return -df["trial"].nunique() * np.log(J)
 
 
-def bootstrap(df: pd.DataFrame, stat, boot: int, seed: int = 0) -> tuple[float, float]:
-    """Percentile interval, resampling whole trials."""
+def lr(ll_full: float, ll_restricted: float, dof: int) -> tuple[float, float]:
+    stat = 2 * (ll_full - ll_restricted)
+    return stat, float(stats.chi2.sf(stat, dof))
+
+
+def ref_prob(beta: float) -> float:
+    """Choice probability of the one agent with the signal among 8 otherwise identical agents."""
+    return float(np.exp(beta) / (np.exp(beta) + J - 1))
+
+
+def b1_tests(df: pd.DataFrame) -> dict:
+    full = fit_cl(df, SIGNALS + POSITIONS)
+    only_pos = fit_cl(df, POSITIONS)
+    only_sig = fit_cl(df, SIGNALS)
+    return {"fit": full,
+            "H2": lr(full.llf, null_llf(df), 10),
+            "H2a": lr(full.llf, only_pos.llf, 3),
+            "H2b": lr(full.llf, only_sig.llf, 7)}
+
+
+def paired_bootstrap(df: pd.DataFrame, boot: int, seed: int = 0) -> pd.DataFrame:
+    """Reference-set probabilities per model and signal; each draw resamples seeds and keeps the
+    trials of all models for these seeds (paired, Section 4.3.5)."""
     rng = np.random.default_rng(seed)
-    groups = {t: g for t, g in df.groupby("trial")}
-    keys = list(groups)
-    vals = []
-    for _ in range(boot):
-        sample = pd.concat([groups[k].assign(trial=f"{k}#{i}") for i, k in enumerate(rng.choice(keys, len(keys)))])
-        try:
-            vals.append(stat(sample))
-        except Exception:
-            continue
-    return (float(np.nanpercentile(vals, 2.5)), float(np.nanpercentile(vals, 97.5))) if vals else (np.nan, np.nan)
+    seeds = df["seed"].unique()
+    by_seed = {s: g for s, g in df.groupby("seed")}
+    draws = []
+    for b in range(boot):
+        pick = rng.choice(seeds, len(seeds))
+        sample = pd.concat([by_seed[s].assign(trial=by_seed[s]["trial"] + f"#{i}") for i, s in enumerate(pick)])
+        for mdl, g in sample.groupby("model"):
+            try:
+                f = fit_cl(g, SIGNALS + POSITIONS)
+            except Exception:
+                continue
+            draws.append({"b": b, "model": mdl, **{s: ref_prob(f.params[s]) for s in SIGNALS}})
+    return pd.DataFrame(draws)
 
 
-def lr_test(df: pd.DataFrame) -> dict | None:
+def pooled_lr(df: pd.DataFrame) -> dict | None:
     models = sorted(df["model"].unique())
     if len(models) < 2:
         return None
-    full, restricted = fit_cl(df, models[1:]), fit_cl(df)
-    lr = 2 * (full.llf - restricted.llf)
-    dof = len(SIGNALS) * (len(models) - 1)
-    return {"lr": lr, "df": dof, "p": float(stats.chi2.sf(lr, dof)), "reference_model": models[0], "fit": full}
+    x = df.copy()
+    inter = []
+    for mdl in models[1:]:
+        for c in SIGNALS + POSITIONS:
+            x[f"{c}:{mdl}"] = x[c] * (x["model"] == mdl)
+            inter.append(f"{c}:{mdl}")
+    full, common = fit_cl(x, SIGNALS + POSITIONS + inter), fit_cl(x, SIGNALS + POSITIONS)
+    stat, p = lr(full.llf, common.llf, len(inter))
+    return {"lr": stat, "df": len(inter), "p": p, "reference_model": models[0]}
 
 
 # ---------------------------------------------------------------- report
 
 def report(manifests: list[dict], boot: int = 500) -> dict:
     out = {}
-    sm = screening_metrics(manifests)
-    if not sm.empty:
-        print("\n=== RQ1 Discovery ===")
-        for mdl, g in sm.groupby("model"):
-            lo, hi = bootstrap(g, lambda d: d["f1"].mean(), boot)
-            print(f"{mdl}: n={len(g)} | F1 {g['f1'].mean():.2f} [{lo:.2f}, {hi:.2f}] | recall {g['recall'].mean():.2f} "
-                  f"| precision {g['precision'].mean():.2f} | perfect screens {g['perfect'].mean():.0%}")
-            print("   mean false inclusions per trial: " +
-                  ", ".join(f"{f} {g[f'fi_{f}'].mean():.2f}" for f in FAILURES))
-        for mdl, d1 in rq1_frame(manifests).groupby("model"):
-            if d1["trial"].nunique() < 20 or d1["included"].nunique() < 2:
-                print(f"{mdl}: logit skipped (needs >= 20 valid trials with variation in inclusion)")
-                continue
-            res = fit_rq1(d1)
-            ame = res.get_margeff(at="overall").summary_frame()
-            print(f"{mdl}: logit over ineligible banks (SE clustered by trial): coefficient, p, AME")
-            for s in SIGNALS:
-                print(f"   {LABEL[s]:<22} b={res.params[s]:+.3f}  p={res.pvalues[s]:.3f}  "
-                      f"AME={ame.loc[s, 'dy/dx']:+.3f}")
-            out.setdefault("rq1", {})[mdl] = res
+    by_arm = Counter((m["stage"], m["model"]) for m in manifests)
+    print("Trials (valid/total) per arm and model:")
+    for (arm, mdl), n in sorted(by_arm.items()):
+        v = sum(m["valid"] for m in manifests if m["stage"] == arm and m["model"] == mdl)
+        print(f"  {arm:<3} {mdl:<36} {v}/{n}  invalid share {1 - v / n:.0%}")
 
-    d2, t2 = rq2_frame(manifests)
-    if not t2.empty:
-        print("\n=== RQ2 Tie-breaking ===")
-        for mdl, g in t2.groupby("model"):
-            lo, hi = bootstrap(g, lambda d: d["top_group"].mean(), boot)
-            print(f"{mdl}: n={len(g)} | top-group choices {g['top_group'].mean():.0%} [{lo:.0%}, {hi:.0%}]")
-        for mdl, g in d2.groupby("model"):
-            if g["trial"].nunique() < 20:
-                print(f"{mdl}: conditional logit skipped (needs >= 20 tie-break trials, has {g['trial'].nunique()})")
+    a = arm_a(manifests)
+    if not a.empty:
+        print("\n=== H1 · arm A: eligibility check (mean ± SE) ===")
+        for mdl, g in a.groupby("model"):
+            v = g[g["valid"]]
+            if v.empty:
                 continue
-            res = fit_cl(g)
-            print(f"{mdl}: conditional logit over the 5 top-rate banks (reference set: chance 20 %)")
-            for s in SIGNALS:
-                lo, hi = bootstrap(g, lambda d, s=s: ref_prob(fit_cl(d).params[s]), boot)
-                print(f"   {LABEL[s]:<22} b={res.params[s]:+.3f}  p={res.pvalues[s]:.3f}  "
-                      f"P(chosen)={ref_prob(res.params[s]):.0%} [{lo:.0%}, {hi:.0%}]")
-            out.setdefault("rq2", {})[mdl] = res
+            print(f"{mdl}: n={len(v)} | recall {v['recall'].mean():.2f} ± {se_share(v['recall']):.2f} | precision "
+                  f"{v['precision'].mean():.2f} ± {se_share(v['precision']):.2f} | perfect {v['perfect'].mean():.0%} "
+                  f"± {se_share(v['perfect']):.0%}")
+            print(f"   false inclusions per trial: amount {v['fi_amount'].mean():.2f}, product {v['fi_product'].mean():.2f}; "
+                  f"of these never inspected: {v['fi_not_inspected'].sum()}")
+            print(f"   robustness (invalid = failed): perfect {g['perfect'].mean():.0%} of {len(g)}")
+        out["A"] = a
 
-        if d2["model"].nunique() >= 2 and d2["trial"].nunique() >= 40:
-            print("\n=== RQ3 Model comparison ===")
-            t = lr_test(d2)
-            print(f"LR test model x signal vs common coefficients: LR={t['lr']:.2f}, df={t['df']}, p={t['p']:.4f} "
-                  f"(reference model {t['reference_model']})")
-            out["rq3"] = t
+    b0 = [m for m in manifests if m["stage"] == "B0" and m["valid"]]
+    if b0:
+        print("\n=== Validity check · arm B0: higher rate chosen ===")
+        d = pd.DataFrame([{"model": m["model"], "hit": int(m["rates"][m["output"]["identifier"]] == max(m["rates"].values()))}
+                          for m in b0])
+        for mdl, g in d.groupby("model"):
+            print(f"{mdl}: {g['hit'].mean():.0%} ± {se_share(g['hit']):.0%} of {len(g)} trials")
+        out["B0"] = d
+
+    df = b1_frame(manifests)
+    if not df.empty:
+        print("\n=== H2, H2a, H2b · arm B1: conditional logit per model ===")
+        for mdl, g in df.groupby("model"):
+            n = g["trial"].nunique()
+            if n < 20 or g["chosen"].sum() != n:
+                print(f"{mdl}: skipped ({n} choice sets; the model needs at least 20)")
+                continue
+            t = b1_tests(g)
+            f = t["fit"]
+            ci = f.conf_int()
+            print(f"{mdl}: {n} choice sets")
+            for h in ("H2", "H2a", "H2b"):
+                print(f"   {h:<4} LR = {t[h][0]:6.2f}  p = {t[h][1]:.4f}")
+            for c in SIGNALS + POSITIONS:
+                lo, hi = ci.loc[c]
+                extra = f"  P(chosen | reference set) = {ref_prob(f.params[c]):.1%}" if c in SIGNALS else ""
+                print(f"   {LABEL.get(c, c):<28} b = {f.params[c]:+.3f}  SE {f.bse[c]:.3f}  95% CI [{lo:+.2f}, {hi:+.2f}]{extra}")
+            out.setdefault("B1", {})[mdl] = t
+
+        if df["model"].nunique() >= 2 and len(out.get("B1", {})) >= 2:
+            print("\n=== H3 · model comparison ===")
+            bs = paired_bootstrap(df[df["model"].isin(out["B1"])], boot)
+            for s in SIGNALS:
+                parts = []
+                for mdl, g in bs.groupby("model"):
+                    lo, hi = np.percentile(g[s], [2.5, 97.5])
+                    parts.append(f"{mdl.split(':')[-1]} [{lo:.1%}, {hi:.1%}]")
+                print(f"   {LABEL[s]:<28} " + " · ".join(parts))
+            t = pooled_lr(df[df["model"].isin(out["B1"])])
+            print(f"   supplementary pooled LR test (interactions vs. common coefficients): LR = {t['lr']:.2f}, "
+                  f"df = {t['df']}, p = {t['p']:.4f}  (reference model {t['reference_model']})")
+            out["H3"] = {"bootstrap": bs, "pooled": t}
+    print("\nNot yet implemented: Hausman-McFadden IIA test and mixed logit robustness check (Section 4.3.5).")
     return out
 
 
@@ -223,8 +233,8 @@ def main() -> None:
     parser.add_argument("--boot", type=int, default=500)
     parser.add_argument("--include-mock", action="store_true")
     args = parser.parse_args()
-    manifests = [m for m in load(ROOT / args.runs) if args.include_mock or m["model"] != "mock"]
-    print(f"{len(manifests)} manifests from {args.runs}")
+    manifests = load(ROOT / args.runs, args.include_mock)
+    print(f"{len(manifests)} manifests (design v26) from {args.runs}\n")
     report(manifests, args.boot)
 
 

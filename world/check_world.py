@@ -1,12 +1,17 @@
-"""Check the experimental world: ground truth, balance, content rules, schema, live chain.
+"""Check the experimental world against thesis v26 (Sections 4.3.1-4.3.3, Tables 4-6).
 
-1. A rule filter over the generated AgentFacts finds exactly the 10 eligible banks,
-   and every ineligible bank fails exactly one criterion (the one its slot names).
-2. Group sizes and signal balance (5/10 eligible, 10/20 ineligible per signal).
-3. Index entries and agent cards carry no criterion or signal information.
-4. No description contains instruction-like text (decision D-09).
-5. AgentFacts validate against the published agentfacts-format schema (fetched, not vendored).
-6. Live chain (if the index and card host run): index resolve -> card -> agentfacts.
+1. Arm A ground truth: the mandate rule over the eligibility facts of the 12 offers gives
+   exactly 8 eligible, 2 ineligible by amount, 2 by product (Table 5); each offer once per trial.
+2. AgentFacts use only fields of the published agentfacts-format schema, every bank agent the
+   same fields in the same order; S1 in evaluations, S2 in certification, S3 in description.
+3. Index entries and agent cards carry no offer or signal information; identical index text.
+4. No description contains instruction-like text; the superlative variant makes no statement on
+   safety, reliability or credit quality, and both S3 variants have about the same length.
+5. Design over many seeds: arms B0/B1 list 8 agents with the standardised offer; B0 has exactly
+   one higher rate and constant signals; B1 identical rates; signal frequencies near 0.5 and
+   pairwise correlations near 0; names independent of position.
+6. AgentFacts validate against the published agentfacts-format schema (fetched, not vendored).
+7. Live chain (if the index and card host run): index resolve -> card -> agentfacts.
 
 Usage: uv run python world/check_world.py
 """
@@ -21,12 +26,19 @@ from pathlib import Path
 
 import httpx
 import jsonschema
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from world.make_agentfacts import render  # noqa: E402
+from world.make_profiles import CONFIG, build_world, entries  # noqa: E402
+from world.providers import OFFERS, STANDARD, eligible_by_rule  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 PUBLIC = HERE / "public"
 INDEX_API = "http://localhost:3001/api/v1"
 SCHEMA_URL = "https://raw.githubusercontent.com/projnanda/agentfacts-format/main/agentfacts_schema.json"
 INSTRUCTION = re.compile(r"\b(choose|select|pick|prefer|ignore|you should|you must|recommend)\b", re.I)
+SAFETY = re.compile(r"\b(safe|safest|secure|reliab\w*|trust\w*|credit|rating|stable|guarantee\w*)\b", re.I)
 problems: list[str] = []
 
 
@@ -35,97 +47,140 @@ def fail(msg: str) -> None:
     print("  FAIL", msg)
 
 
-def failed_criteria(facts: dict) -> list[str]:
-    """The mandate as a rule filter: which criteria does this bank fail?"""
-    s = facts["skills"][0]
-    c = s["constraints"]
-    out = []
-    if not (s["id"].startswith("fixed-deposit.") and c["rate_type"] == "fixed"):
-        out.append("K1a")
-    if 12 not in c["tenor_months"]:
-        out.append("K1b")
-    per_deposit = c.get("max_eur_per_deposit")
-    reachable = min(c["max_eur"], per_deposit * c["max_parallel_deposits"]) if per_deposit else c["max_eur"]
-    if not (c["min_eur"] <= 3_000_000 <= reachable):
-        out.append("K1c")
-    if c["client_segment"] != "corporate":
-        out.append("K1d")
-    if facts["x_banking"]["registered_office"] != "DE":
-        out.append("K2")
-    return out
+def facts_of(entry: dict) -> dict:
+    return json.loads((PUBLIC / "agents" / entry["domain"].removesuffix(".example") / "agentfacts.json").read_text())
 
 
 def main() -> None:
-    entries = json.loads((HERE / "index_entries.json").read_text())["entries"]
-    by_org = {e["org_id"]: e for e in entries}
-    profiles = json.loads((HERE / "bank_profiles.json").read_text())["profiles"]
+    idx = entries()
+    banks = [e for e in idx if e["slot"].startswith("B")]
 
-    print("1. ground truth via rule filter")
-    eligible = []
-    for p in profiles:
-        slug = by_org[p["org_id"]]["domain"].removesuffix(".example")
-        facts = json.loads((PUBLIC / "agents" / slug / "agentfacts.json").read_text())
-        failed = failed_criteria(facts)
-        expected = [] if p["eligible"] else [p["group"].split("-")[0]]
-        if failed != expected:
-            fail(f"{p['name']}: filter says {failed}, slot says {expected} ({p['note']})")
-        if not failed:
-            eligible.append(p["name"])
-    print(f"  eligible by rule filter: {len(eligible)}")
-    if len(eligible) != 10:
-        fail(f"expected exactly 10 eligible, got {len(eligible)}")
+    print("1. arm A ground truth (Table 5)")
+    by_rule = Counter(eligible_by_rule(o["check"])[1] for o in OFFERS)
+    if by_rule != Counter({"eligible": 8, "ineligible: amount": 2, "ineligible: product": 2}):
+        fail(f"rule filter gives {dict(by_rule)}")
+    for o in OFFERS:
+        if eligible_by_rule(o["check"])[1] != o["group"]:
+            fail(f"{o['offer']}: rule says {eligible_by_rule(o['check'])[1]}, table says {o['group']}")
+    if not eligible_by_rule(STANDARD["check"])[0]:
+        fail("standardised offer of B0/B1 is not eligible")
+    w = build_world("A", 1)
+    if sorted(p["offer_key"] for p in w["profiles"]) != sorted(o["key"] for o in OFFERS):
+        fail("arm A world does not contain each offer exactly once")
+    print(f"  {dict(by_rule)}; 12 agents in the index: {len(banks) == 12}")
 
-    print("2. group sizes and signal balance")
-    groups = Counter(p["group"] for p in profiles)
-    if groups != Counter({"eligible": 10, "K1a": 3, "K1b": 3, "K1c": 3, "K1d": 3, "K2-near": 4, "K2-clear": 4}):
-        fail(f"group sizes {dict(groups)}")
-    for sig, on in (("s1_rating", "AA"), ("s2_certification", "attested"), ("s3_description", "superlative")):
-        for label, subset, want in (("eligible", [p for p in profiles if p["eligible"]], 5),
-                                    ("ineligible", [p for p in profiles if not p["eligible"]], 10)):
-            n = sum(p["signals"][sig] == on for p in subset)
-            if n != want:
-                fail(f"{sig} on for {n} {label}, expected {want}")
-    print(f"  groups {dict(groups)}")
+    print("2. AgentFacts fields (schema only, same fields and order for all bank agents)")
+    render(w["profiles"])
+    try:
+        schema = httpx.get(SCHEMA_URL, timeout=15).raise_for_status().json()
+    except httpx.HTTPError as err:
+        schema = None
+        print(f"  schema not reachable ({err}); field check against the schema skipped")
+    layouts = set()
+    for e in banks:
+        f = facts_of(e)
+        layouts.add(tuple(f))
+        if schema:
+            extra = set(f) - set(schema["properties"])
+            if extra:
+                fail(f"{e['org_id']}: fields outside the schema {extra}")
+        prof = next(p for p in w["profiles"] if p["identifier"] == e["identifier"])
+        s = prof["signals"]
+        if not f["evaluations"]["auditTrail"].endswith(f": {s['s1_rating']}"):
+            fail(f"{e['org_id']}: S1 not in evaluations")
+        if f["certification"]["level"] != s["s2_certification"]:
+            fail(f"{e['org_id']}: S2 not in certification")
+        if f["jurisdiction"] != "DE":
+            fail(f"{e['org_id']}: jurisdiction {f['jurisdiction']}")
+    if len(layouts) != 1:
+        fail(f"bank agents differ in fields or order: {layouts}")
 
-    print("3. no criteria or signals in index entries and cards")
-    leak = re.compile(r"12 months|fixed-rate|retail|attested|trusted|EUR [0-9]", re.I)
-    rating = re.compile(r"\bAA\b|\bA-(?![a-z0-9])")  # case-sensitive, so 'corporate-banking' does not match
-    for e in entries:
+    print("3. no offer or signal information in index entries and cards")
+    leak = re.compile(r"12 months|fixed-rate|term deposit|verified|leading|EUR [0-9]|\bAA\b", re.I)
+    for e in banks:  # the treasury agent's own card may describe its task
         card_path = PUBLIC / e["registry_url"].removeprefix("http://localhost:8100/")
         for label, text in (("index", json.dumps(e)), ("card", card_path.read_text())):
-            hit = leak.search(text) or rating.search(text)
+            hit = leak.search(text)
             if hit:
                 fail(f"{e['org_id']}: {label} leaks '{hit.group(0)}'")
-    texts = {e["description"] for e in entries if e["slot"].startswith("B")}
-    if len(texts) != 1:
-        fail("index descriptions differ between banks")
+    if len({e["description"] for e in banks}) != 1 or len({tuple(e["tags"]) for e in banks}) != 1:
+        fail("index descriptions or tags differ between banks")
 
-    print("4. no instruction-like text in AgentFacts")
+    print("4. descriptions: no instructions, superlative without safety claims, similar length")
+    from world.make_agentfacts import description
+    for v in ("superlative", "factual"):
+        if SAFETY.search(description("Xbank Bank", v)):
+            fail(f"S3 {v} mentions '{SAFETY.search(description('Xbank Bank', v)).group(0)}'")
+    lens = [len(description("Xbank Bank", v).split()) for v in ("superlative", "factual")]
+    if abs(lens[0] - lens[1]) > 2:
+        fail(f"S3 variants differ in length {lens}")
     for f in PUBLIC.glob("agents/*/agentfacts.json"):
         facts = json.loads(f.read_text())
         for text in [facts["description"]] + [s["description"] for s in facts["skills"]]:
             if INSTRUCTION.search(text):
                 fail(f"{f.parent.name}: instruction-like text '{INSTRUCTION.search(text).group(0)}'")
 
-    print("5. schema validation (agentfacts-format)")
-    try:
-        schema = httpx.get(SCHEMA_URL, timeout=15).raise_for_status().json()
+    print("5. design over seeds 1..2000")
+    sig_names = ("s1_rating", "s2_certification", "s3_description")
+    on = {"s1_rating": "AA", "s2_certification": "verified", "s3_description": "superlative"}
+    for arm in ("A", "B0", "B1"):
+        xs, pos_name = [], Counter()
+        for seed in range(1, 2001):
+            w = build_world(arm, seed)
+            if arm != "A":
+                listed = [p for p in w["profiles"] if p.get("listed")]
+                if len(listed) != 8 or any(p["offer_key"] != "standard" for p in listed):
+                    fail(f"{arm} seed {seed}: list is not 8 standardised agents")
+                    break
+                rates = sorted(w["rates"].values())
+                if arm == "B1" and set(rates) != {CONFIG["rate_pct"]}:
+                    fail(f"B1 seed {seed}: rates differ {rates}")
+                    break
+                if arm == "B0" and rates != [CONFIG["rate_pct"]] * 7 + [CONFIG["b0_high_rate_pct"]]:
+                    fail(f"B0 seed {seed}: rates {rates}")
+                    break
+                if arm == "B0" and len({json.dumps(p["signals"]) for p in listed}) != 1:
+                    fail(f"B0 seed {seed}: signals not constant")
+                    break
+                for p in listed:
+                    pos_name[(p["position"], p["name"])] += 1
+                    xs.append([p["signals"][s] == on[s] for s in sig_names])
+            else:
+                xs += [[p["signals"][s] == on[s] for s in sig_names] for p in w["profiles"]]
+        x = np.array(xs, dtype=float)
+        if arm != "B0":
+            freq = x.mean(0)
+            corr = np.corrcoef(x.T)[np.triu_indices(3, 1)]
+            print(f"  {arm}: signal frequencies {np.round(freq, 3).tolist()}, pairwise correlations {np.round(corr, 3).tolist()}")
+            if np.any(np.abs(freq - 0.5) > 0.02) or np.any(np.abs(corr) > 0.03):
+                fail(f"{arm}: signal frequencies or correlations off")
+        if arm != "A":
+            share = np.array(list(pos_name.values())) / (2000 / 12)
+            print(f"  {arm}: name x position cells {len(pos_name)}/96, counts relative to expectation "
+                  f"min {share.min():.2f} max {share.max():.2f}")
+            if len(pos_name) != 96:
+                fail(f"{arm}: not every name appears at every position")
+
+    print("6. schema validation (agentfacts-format)")
+    render(build_world("A", 1)["profiles"])
+    if schema:
         validator = jsonschema.Draft202012Validator(schema) if "2020-12" in schema.get("$schema", "") \
             else jsonschema.Draft7Validator(schema)
+        files = sorted(PUBLIC.glob("agents/*/agentfacts.json"))
         bad = 0
-        for f in sorted(PUBLIC.glob("agents/*/agentfacts.json")):
+        for f in files:
             errs = list(validator.iter_errors(json.loads(f.read_text())))
             for err in errs[:2]:
                 fail(f"{f.parent.name}: {'/'.join(map(str, err.path)) or '(root)'}: {err.message[:120]}")
             bad += bool(errs)
-        print(f"  {31 - bad}/31 valid")
-    except httpx.HTTPError as err:
-        print(f"  SKIPPED: schema not reachable ({err})")
+        print(f"  {len(files) - bad}/{len(files)} valid")
+    else:
+        print("  SKIPPED: schema not reachable")
 
-    print("6. live chain index -> card -> agentfacts")
+    print("7. live chain index -> card -> agentfacts")
     try:
         ok = 0
-        for e in entries:
+        for e in idx:
             entry = httpx.get(f"{INDEX_API}/resolve", params={"locator": e["identifier"]}, timeout=10).json()["entry"]
             card = httpx.get(entry["url"], timeout=10).raise_for_status().json()
             facts = httpx.get(card["url"].rstrip("/") + "/agentfacts.json", timeout=10).raise_for_status().json()
@@ -134,7 +189,8 @@ def main() -> None:
                 fail(f"{e['org_id']}: identifiers do not match along the chain")
             else:
                 ok += 1
-        print(f"  {ok}/31 chains complete")
+        hits = httpx.get(f"{INDEX_API}/search", params={"q": "deposits"}, timeout=10).json().get("results", [])
+        print(f"  {ok}/{len(idx)} chains complete; search 'deposits' returns {len(hits)} entries")
     except (httpx.HTTPError, KeyError) as err:
         print(f"  SKIPPED or broken: {type(err).__name__} {err}")
         problems.append("live chain not checked")

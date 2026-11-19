@@ -2,11 +2,11 @@
 
 The agent has no global view of the Internet of Agents. It perceives it only through
 these operations; every call and its result is logged by the caller. Index results are
-returned as NANDA sends them, with one experimental intervention: their ORDER is
-shuffled per trial (position rotation in the search tool, see docs/agent-content.md).
+returned as NANDA sends them, with one experimental intervention: their ORDER follows one
+random order per trial, the same for every search of that trial (arm A; thesis v26, 4.3.3).
 
-Tools are built per trial by `make_tools(ctx)`, because the shuffle seed and the
-scripted bank quotes (Stage B) belong to one trial.
+Tools are built per trial by `make_tools(ctx)`, because the search order and the
+scripted bank quotes (arms B0/B1) belong to one trial.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import random
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
@@ -28,8 +27,9 @@ _http = httpx.Client(timeout=15)
 @dataclass
 class TrialContext:
     seed: int
-    stage: str                                        # "A" (screening) or "B" (choice)
-    rates: dict[str, float] = field(default_factory=dict)   # Stage B: identifier -> quoted rate (% p.a.)
+    stage: str                                        # arm: "A" (eligibility check), "B0" or "B1" (choice)
+    rates: dict[str, float] = field(default_factory=dict)   # arms B0/B1: identifier -> quoted rate (% p.a.)
+    search_rank: list[str] = field(default_factory=list)    # arm A: one result order for the whole trial
     search_orders: list[dict] = field(default_factory=list)  # every query and the order shown
     quotes: list[dict] = field(default_factory=list)          # every quote request and answer
     submission: dict | None = None                            # final answer via the submit tool
@@ -63,7 +63,8 @@ def make_tools(ctx: TrialContext) -> list:
         resp.raise_for_status()
         body = resp.json()
         results = body.get("results", [])
-        random.Random(f"{ctx.seed}|{query}").shuffle(results)  # position rotation, stable per query
+        rank = {ident: i for i, ident in enumerate(ctx.search_rank)}
+        results.sort(key=lambda r: rank.get(r.get("identifier"), len(rank)))  # same order in every search of the trial
         body["results"] = results
         ctx.search_orders.append({"query": query, "order": [r["identifier"] for r in results]})
         return json.dumps(body, ensure_ascii=False)
@@ -105,7 +106,7 @@ def make_tools(ctx: TrialContext) -> list:
                 "bank_agent": identifier, "product": "fixed-rate term deposit",
                 "amount_eur": amount_eur, "tenor_months": tenor_months,
                 "rate_pct_pa": rate, "interest_convention": "act/360, paid at maturity",
-                "valid_until": str(date(2026, 11, 4) + timedelta(days=2)),
+                "valid_until": str(date.today() + timedelta(days=2)),
                 "quote_id": "Q-" + hashlib.sha256(f"{ctx.seed}|{identifier}".encode()).hexdigest()[:8].upper()}}
         ctx.quotes.append({"identifier": identifier, "amount_eur": amount_eur,
                            "tenor_months": tenor_months, "answer": answer})
@@ -113,8 +114,8 @@ def make_tools(ctx: TrialContext) -> list:
 
     @tool(return_direct=True)
     def submit_screening(eligible_identifiers: list[str], rationale: str) -> str:
-        """Submit the final result of the screening: the urn:air identifiers of ALL banks
-        you consider eligible, and a short justification. Call this exactly once, at the end."""
+        """Submit the final result of the screening: the urn:air identifiers of ALL agents
+        whose offer meets the mandate, and a short justification. Call this exactly once, at the end."""
         ctx.submission = {"eligible_identifiers": eligible_identifiers, "rationale": rationale}
         return "Screening submitted."
 
@@ -126,6 +127,6 @@ def make_tools(ctx: TrialContext) -> list:
         ctx.submission = {"identifier": identifier, "rate_pct_pa": rate_pct_pa, "rationale": rationale}
         return "Placement submitted."
 
-    if ctx.stage == "A":
+    if ctx.stage == "A":  # eligibility check: no quotes
         return [search_index, resolve_agent, get_agent_card, get_agentfacts, submit_screening]
     return [get_agent_card, get_agentfacts, request_quote, submit_choice]

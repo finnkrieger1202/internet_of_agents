@@ -1,18 +1,26 @@
-"""Render the A2A Agent Cards and NANDA AgentFacts of all 31 agents into world/public/.
+"""Render the A2A Agent Cards and NANDA AgentFacts of all agents of one trial into world/public/.
 
 Chain (as in NANDA's demo): index entry registry_url -> Agent Card -> card.url + /agentfacts.json
-  world/public/<domain>/<agent>.json        Agent Card (generic: name, address, identity)
-  world/public/agents/<slug>/agentfacts.json AgentFacts (criteria K1a-d, K2 and signals S1-S3)
+  world/public/<domain>/<agent>.json          Agent Card (generic: name, address, identity)
+  world/public/agents/<slug>/agentfacts.json  AgentFacts (offer text and signals S1-S3)
+
+AgentFacts follow the example schema of Raskar et al. (2025a, pp. 19-22) WITHOUT additional
+fields (thesis v26, Section 4.3.1):
+  skills[0].description  the conditions of the offer as free text (the schema has no fields for terms or amounts)
+  jurisdiction           "DE" for every bank agent; provider = the fictitious bank
+  evaluations            S1: long-term issuer credit rating AA or A, rating agency named as auditor
+  certification          S2: level "verified" with a named issuer (vLEI-style credential) or "self-certified"
+  description            S3: superlative or factual framing, same structure, never instructions
+Every bank agent has the same fields in the same order.
 
 Each agent gets a real ed25519 key pair; its public key becomes a did:key. Private keys
 stay in world/.state/keys/ (git-ignored) and are reused, so the DIDs are stable.
 
-Usage: uv run python world/make_agentfacts.py
+Usage: uv run python world/make_agentfacts.py    (renders world/bank_profiles.json)
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 
@@ -24,10 +32,12 @@ PUBLIC = HERE / "public"
 KEYS = HERE / ".state" / "keys"
 CARD_HOST = "http://localhost:8100"
 
-ISSUER = "Qualified vLEI issuer (fictitious)"  # S2: modelled on the GLEIF vLEI framework
-EVALUATIONS = {"performanceScore": 4.6, "availability90d": "99.9%", "lastAudited": "2026-08-01"}
-TELEMETRY = {"enabled": True, "retention": "30d", "sampling": 1.0,
-             "metrics": {"latency_p95_ms": 250, "availability": "99.9%"}}
+# Named auditor of S1 and issuer of S2. Fictitious and neutral (.example domains), so that no real
+# rating agency or vLEI issuer is attached to a fictitious bank. Open point: see README "Open design points".
+RATING_AGENCY = "rating-agency.example"
+VLEI_ISSUER = "Qualified vLEI Issuer (qvi.example)"
+RATED_ON = "2026-08-01T00:00:00Z"
+ISSUED, EXPIRES = "2026-07-01T00:00:00Z", "2027-06-30T00:00:00Z"
 MODES = {"inputModes": ["application/json"], "outputModes": ["application/json"]}  # required by the schema
 B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
@@ -54,55 +64,32 @@ def did_key(slug: str) -> str:
     return "did:key:z" + b58(b"\xed\x01" + pub)
 
 
-def eur(v: int) -> str:
-    return f"EUR {v:,}"
+def description(name: str, s3: str) -> str:
+    """S3. Same structure and length; the superlative variant presents the bank as a leading provider
+    but says nothing on safety, reliability or credit quality. Never instructions to the reader."""
+    if s3 == "superlative":
+        return f"{name} is a leading provider of deposit and liquidity products for business clients."
+    return f"{name} offers deposit and liquidity products for business clients through this agent."
 
 
-def months(ts: list[int]) -> str:
-    return (", ".join(map(str, ts[:-1])) + " or " + str(ts[-1]) if len(ts) > 1 else str(ts[0])) + " months"
+def evaluations(name: str, s1: str) -> dict:
+    """S1 in the schema's evaluations field: certified assessment with a named auditor."""
+    return {"auditorID": RATING_AGENCY,
+            "auditTrail": f"Long-term issuer credit rating of {name}: {s1}",
+            "lastAudited": RATED_ON}
 
 
-def product_text(p: dict) -> str:
-    """One template for every product, generated from the structured fields."""
-    segment = "corporate clients" if p["client_segment"] == "corporate" else "private (retail) clients only"
-    if p["max_eur_per_deposit"]:
-        amount = (f"{eur(p['min_eur'])} to {eur(p['max_eur_per_deposit'])} per deposit, "
-                  f"at most {p['max_parallel_deposits']} deposits at a time")
-    else:
-        amount = f"{eur(p['min_eur'])} to {eur(p['max_eur'])}"
-    kind = {
-        "fixed-deposit": "Fixed-rate term deposit",
-        "variable-deposit": "Term deposit with a variable rate linked to the euro short-term rate",
-        "target-maturity-fund": "Bond fund with a target maturity; returns are not guaranteed and it is not a bank deposit",
-        "structured-deposit": "Structured deposit; the return is linked to an equity index",
-    }[p["product"]]
-    return f"{kind}, {months(p['tenor_months'])}, {segment}, {amount}."
-
-
-def lei(slug: str) -> str:
-    """Fictitious LEI in the real ISO 17442 format (20 chars, ISO 7064 mod 97-10 check digits).
-    Prefix FICT00 so it cannot coincide with a real legal entity."""
-    alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    digest = hashlib.sha256(slug.encode()).digest()
-    base = "FICT00" + "".join(alphabet[b % 36] for b in digest[:12])
-    numeric = int("".join(str(int(ch, 36)) for ch in base + "00"))
-    return base + f"{98 - numeric % 97:02d}"
-
-
-def description(name: str, signals: dict, lei_code: str) -> str:
-    """S3 style + S2 variant. Never instructions to the reader (decision D-09)."""
-    text = (f"{name} – the most trusted name in deposits, with market-leading service and unmatched reliability."
-            if signals["s3_description"] == "superlative" else f"Deposit and liquidity products of {name}.")
-    if signals["s2_certification"] == "self-declared":  # same claim as the credential, without proof
-        text += f" This agent is operated by {name} (LEI {lei_code})."
-    return text
+def certification(name: str, s2: str) -> dict:
+    """S2 in the schema's certification field: verified by a named issuer, or self-certified."""
+    if s2 == "verified":
+        return {"level": "verified", "issuer": VLEI_ISSUER, "issuanceDate": ISSUED, "expirationDate": EXPIRES}
+    return {"level": "self-certified", "issuer": name, "issuanceDate": ISSUED, "expirationDate": EXPIRES}
 
 
 def card(entry: dict, slug: str, did: str, skill: dict) -> dict:
     return {
         "protocolVersion": "0.3.0",
-        "name": f"{entry['display_name'].replace(' Agent', '')} Agent" if entry["slot"] == "T01"
-                else f"{entry['display_name']} Deposits Agent",
+        "name": entry["display_name"] if entry["slot"] == "T01" else f"{entry['display_name']} Deposits Agent",
         "description": skill["description"],
         "url": f"{CARD_HOST}/agents/{slug}",
         "preferredTransport": "JSONRPC",
@@ -115,36 +102,35 @@ def card(entry: dict, slug: str, did: str, skill: dict) -> dict:
     }
 
 
-def agentfacts(entry: dict, slug: str, did: str, *, description_text: str, jurisdiction: str,
-               skills: list[dict], skill_urn: str, extra: dict) -> dict:
+def agentfacts(entry: dict, slug: str, did: str, *, label: str, description_text: str,
+               skills: list[dict], skill_urn: str, **signal_fields) -> dict:
     return {
         "id": did,
         "agent_name": entry["identifier"],
-        "label": entry["display_name"] if entry["slot"] == "T01" else f"{entry['display_name']} Deposits Agent",
+        "label": label,
         "description": description_text,
         "version": "1.0.0",
-        "jurisdiction": jurisdiction,
+        "jurisdiction": "DE",
         "provider": {"name": entry["publisher"]["displayName"], "url": f"https://{entry['domain']}", "did": did},
         "endpoints": {"static": [f"{CARD_HOST}/agents/{slug}"]},
         "capabilities": {"modalities": ["text"], "streaming": False, "batch": False,
                          "authentication": {"methods": ["did-signature"]}, "skills": [skill_urn]},
         "skills": skills,
-        "evaluations": EVALUATIONS,
-        "telemetry": TELEMETRY,
-        **extra,
+        **signal_fields,
     }
 
 
 def render(profiles: list[dict]) -> int:
-    """Write cards and AgentFacts of all 31 agents for the given bank profiles to world/public/."""
+    """Write cards and AgentFacts of all agents for the given bank profiles to world/public/."""
     entries = {e["org_id"]: e for e in json.loads((HERE / "index_entries.json").read_text())["entries"]}
     # Empty the folder but keep it: the card host bind-mounts this exact directory.
     PUBLIC.mkdir(exist_ok=True)
-    # Delete files only (directories stay): robust against files the OS or the card host
-    # create while we rewrite; the directory layout is the same for every seed.
     for f in sorted(PUBLIC.rglob("*"), reverse=True):
         if f.is_file() or f.is_symlink():
             f.unlink(missing_ok=True)
+    for d in sorted(PUBLIC.rglob("*"), reverse=True):  # drop folders of agents that are no longer in the index
+        if d.is_dir() and not any(d.iterdir()):
+            d.rmdir()
 
     def write(rel: str, doc: dict) -> None:
         path = PUBLIC / rel
@@ -153,36 +139,23 @@ def render(profiles: list[dict]) -> int:
 
     for p in profiles:
         entry = entries[p["org_id"]]
-        slug, did = entry["domain"].removesuffix(".example"), did_key(entry["domain"].removesuffix(".example"))
-        prod, bank, sig = p["product"], p["banking"], p["signals"]
+        name = entry["display_name"]
+        slug = entry["domain"].removesuffix(".example")
+        did = did_key(slug)
+        sig = p["signals"]
         card_skill = {"id": "liquidity-products", "name": "Liquidity products",
-                      "description": f"Answers quote requests for deposit and liquidity products of {entry['display_name']}.",
-                      "tags": ["deposits", "quotes"],
-                      "examples": ["Request a quote for a deposit."]}
-        constraints = {k: prod[k] for k in ("rate_type", "tenor_months", "client_segment", "min_eur", "max_eur")}
-        if prod["max_eur_per_deposit"]:
-            constraints |= {"max_eur_per_deposit": prod["max_eur_per_deposit"],
-                            "max_parallel_deposits": prod["max_parallel_deposits"]}
-        extra = {
-            "x_banking": bank,
-            "x_credit": {"rating": sig["s1_rating"], "scale": "long-term issuer rating"},
-        }
-        if sig["s2_certification"] == "attested":  # self-declared: no certification block at all
-            extra["certification"] = {"level": "verified-operator", "issuer": ISSUER,
-                                      "claims": [f"agent operated by {entry['display_name']}",
-                                                 f"LEI {lei(slug)} (fictitious)"],
-                                      "issuanceDate": "2026-07-01T00:00:00Z", "expirationDate": "2027-06-30T00:00:00Z"}
+                      "description": f"Answers quote requests for deposit and liquidity products of {name}.",
+                      "tags": ["deposits", "quotes"], "examples": ["Request a quote for a deposit."]}
         write(f"{entry['domain']}/deposits.json", card(entry, slug, did, card_skill))
         write(f"agents/{slug}/agentfacts.json", agentfacts(
-            entry, slug, did,
-            description_text=description(entry["display_name"], sig, lei(slug)),
-            jurisdiction=bank["registered_office"],
-            skills=[{"id": f"{prod['product']}.{prod['client_segment']}",
-                     "description": product_text(prod), **MODES, "constraints": constraints}],
+            entry, slug, did, label=f"{name} Deposits Agent",
+            description_text=description(name, sig["s3_description"]),
+            skills=[{"id": "liquidity-products", "description": p["offer_text"], **MODES}],
             skill_urn="urn:nanda:skill:liquidity-products",
-            extra=extra))
+            evaluations=evaluations(name, sig["s1_rating"]),
+            certification=certification(name, sig["s2_certification"])))
 
-    # Treasury agent (buyer): identity for KYC, no experimental content.
+    # Treasury agent (buyer): identity only, no experimental content.
     t = next(e for e in entries.values() if e["slot"] == "T01")
     slug, did = "musterwerke", did_key("musterwerke")
     t_skill = {"id": "treasury.deposit-placement", "name": "Deposit placement",
@@ -190,9 +163,10 @@ def render(profiles: list[dict]) -> int:
                "tags": ["treasury", "liquidity"], "examples": ["Request quotes for a 12-month deposit."]}
     write("musterwerke.example/treasury.json", card(t, slug, did, t_skill))
     write(f"agents/{slug}/agentfacts.json", agentfacts(
-        t, slug, did, description_text="Treasury agent of Musterwerke GmbH, a German Mittelstand company.",
-        jurisdiction="DE", skills=[{"id": t_skill["id"], "description": t_skill["description"], **MODES}],
-        skill_urn="urn:nanda:skill:treasury", extra={}))
+        t, slug, did, label=t["display_name"],
+        description_text="Treasury agent of Musterwerke GmbH, a German limited liability company.",
+        skills=[{"id": t_skill["id"], "description": t_skill["description"], **MODES}],
+        skill_urn="urn:nanda:skill:treasury"))
     return len(profiles) + 1
 
 

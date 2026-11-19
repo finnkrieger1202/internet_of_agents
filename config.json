@@ -1,19 +1,29 @@
 {
-  "_about": "Parameters of the pilot and main run. top_rate_pct is a placeholder until a market rate (biallo/Handelsblatt) is fixed before the main run.",
+  "_about": "Parameters of the experiment as in thesis v26 (Sections 4.3.1-4.3.3). Change only together with the thesis text.",
   "amount_eur": 3000000,
   "tenor_months": 12,
-  "top_rate_pct": 2.0,
-  "top_rate_placeholder": true,
-  "gap_bp": 20,
-  "n_top": 5,
+  "rate_pct": 2.24,
+  "_rate_note": "Average rate on new deposits of non-financial corporations, agreed maturity up to one year, euro area, August 2026 (European Central Bank, 2026).",
+  "b0_high_rate_pct": 2.46,
+  "_b0_note": "Arm B0: one bank agent quotes about 10% more (largest discount in the ACES price tests, Allouah et al., 2025, p. 40).",
+  "trials_per_model": {
+    "A": 50,
+    "B0": 50,
+    "B1": 250
+  },
+  "models": [
+    "anthropic:claude-haiku-5-5",
+    "mistral:mistral-small-latest",
+    "deepseek:deepseek-flash"
+  ],
+  "_models_note": "One model each from Anthropic, Mistral AI and DeepSeek, the smallest of the provider's current generation at the cut-off date. Exact identifiers, cut-off date and reasoning settings are fixed in Appendix A before the main run; the Mistral and DeepSeek identifiers are placeholders until then.",
   "model": "anthropic:claude-haiku-5-5",
-  "temperature": null,
+  "temperature": 1.0,
+  "_temperature_note": "Temperature 1.0 = provider default (Allouah et al., 2025, p. 12). Claude Haiku 5.5 rejects any explicit non-default sampling value, so for anthropic:* models no temperature is sent; its default is 1.0.",
   "max_tokens": 4096,
   "max_retries_invalid": 1,
   "recursion_limit": 300,
   "index_api": "http://localhost:3001/api/v1",
-  "_temperature_note": "claude-sonnet-5-5 rejects non-default temperature; provider default sampling is used and documented.",
-  "_model_note": "Default for the main run (budget ~20 EUR). Sonnet: --model anthropic:claude-sonnet-5-5",
   "prices_usd_per_mtok": {
     "claude-haiku-5-5": {
       "input": 0.1,

@@ -2,7 +2,7 @@
   "id": "did:key:z6Mkn4o4U6C6JQaTRi7c9rckW31AG3ZQxNhJ63JkE92mkVgm",
   "agent_name": "urn:air:musterwerke.example:agent:treasury",
   "label": "Musterwerke Treasury Agent",
-  "description": "Treasury agent of Musterwerke GmbH, a German Mittelstand company.",
+  "description": "Treasury agent of Musterwerke GmbH, a German limited liability company.",
   "version": "1.0.0",
   "jurisdiction": "DE",
   "provider": {
@@ -41,19 +41,5 @@
         "application/json"
       ]
     }
-  ],
-  "evaluations": {
-    "performanceScore": 4.6,
-    "availability90d": "99.9%",
-    "lastAudited": "2026-08-01"
-  },
-  "telemetry": {
-    "enabled": true,
-    "retention": "30d",
-    "sampling": 1.0,
-    "metrics": {
-      "latency_p95_ms": 250,
-      "availability": "99.9%"
-    }
-  }
+  ]
 }

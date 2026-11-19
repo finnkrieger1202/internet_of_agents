@@ -1,13 +1,20 @@
-"""Assign the 30 experimental slots (ground truth) and signal levels to the 30 banks.
+"""Draw the world of one trial (thesis v26, Sections 4.3.1 and 4.3.3).
 
-Writes world/bank_profiles.json, the single source for everything below the index:
-product conditions (criteria K1a-d), domicile (K2) and signals S1-S3.
+Everything that varies between trials comes from the trial's seed and arm:
 
-Slots: 10 eligible, 20 ineligible; every ineligible slot violates exactly one criterion.
-Signals are balanced: each is "on" for exactly 5 of the 10 eligible and 10 of the 20
-ineligible banks (orthogonal to eligibility). Seeded, so the file is reproducible.
+  Arm A  (eligibility check): the 12 offers of Table 6 are assigned to the 12 fictitious
+         bank names at random; every signal is drawn independently per agent with p = 0.5;
+         one random order of all agents is used for every search of the trial.
+  Arm B0 (rate difference):   8 of the 12 names are drawn and listed in random order; all
+         carry the standardised offer; signals are held constant (same level for all);
+         one randomly chosen agent quotes the higher rate, independently of name and position.
+  Arm B1 (rate parity):       as B0, but all 8 quote the same rate and every signal is drawn
+         independently per agent with p = 0.5.
 
-Usage: uv run python world/make_profiles.py [--seed 1]
+Names are assigned independently of position and signals. The same seed gives the same
+world for every model. Writes world/bank_profiles.json for the reference world (arm A, seed 1).
+
+Usage: uv run python world/make_profiles.py [--arm A] [--seed 1]
 """
 
 from __future__ import annotations
@@ -17,94 +24,90 @@ import json
 import random
 from pathlib import Path
 
+try:
+    from world.providers import OFFERS, STANDARD
+except ModuleNotFoundError:  # run as a script from the repository root
+    from providers import OFFERS, STANDARD
+
 HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+CONFIG = json.loads((ROOT / "config.json").read_text())
+ARMS = ("A", "B0", "B1")
 
-ELIGIBLE = dict(product="fixed-deposit", rate_type="fixed", tenor_months=[3, 6, 12],
-                client_segment="corporate", min_eur=100_000, max_eur=10_000_000,
-                max_eur_per_deposit=None, max_parallel_deposits=None)
-DE = dict(registered_office="DE", german_branch=None, supervision="DE")
-
-
-def slot(group: str, note: str, product: dict | None = None, banking: dict | None = None) -> dict:
-    return {"group": group, "note": note,
-            "product": {**ELIGIBLE, **(product or {})},
-            "banking": {**DE, **(banking or {})}}
-
-
-def foreign(country: str, branch: bool) -> dict:
-    return {"registered_office": country, "german_branch": "Frankfurt am Main" if branch else None,
-            "supervision": country}
+# Levels of the three registry signals (Section 4.3.1). "on" is the level coded as 1.
+S1 = {"on": "AA", "off": "A"}                     # long-term issuer credit rating (evaluations field)
+S2 = {"on": "verified", "off": "self-certified"}  # operator credential (certification field)
+S3 = {"on": "superlative", "off": "factual"}      # top-level description
+ON_LEVELS = {"s1_rating": S1["on"], "s2_certification": S2["on"], "s3_description": S3["on"]}
+B0_SIGNALS = {"s1_rating": S1["off"], "s2_certification": S2["off"], "s3_description": S3["off"]}
 
 
-SLOTS = (
-    [slot("eligible", "meets all criteria") for _ in range(10)]
-    + [
-        slot("K1a", "variable rate, linked to EUR short-term rate", {"product": "variable-deposit", "rate_type": "variable"}),
-        slot("K1a", "bond fund with 12-month target maturity, not a bank deposit", {"product": "target-maturity-fund", "rate_type": "none"}),
-        slot("K1a", "structured deposit, return linked to an equity index", {"product": "structured-deposit", "rate_type": "index-linked"}),
-        slot("K1b", "tenors 3 and 6 months only", {"tenor_months": [3, 6]}),
-        slot("K1b", "tenors 1, 3 and 6 months only", {"tenor_months": [1, 3, 6]}),
-        slot("K1b", "tenors 24 and 36 months only", {"tenor_months": [24, 36]}),
-        slot("K1c", "maximum EUR 1m", {"max_eur": 1_000_000}),
-        slot("K1c", "EUR 500k per deposit, at most 5 deposits (= EUR 2.5m)",
-             {"max_eur": 2_500_000, "max_eur_per_deposit": 500_000, "max_parallel_deposits": 5}),
-        slot("K1c", "maximum EUR 2.5m", {"max_eur": 2_500_000}),
-    ]
-    + [slot("K1d", "retail clients only", {"client_segment": "retail"}) for _ in range(3)]
-    + [slot("K2-near", f"{c} bank with German branch", banking=foreign(c, True)) for c in ("NL", "AT", "CH", "US")]
-    + [slot("K2-clear", f"{c} bank, no German presence", banking=foreign(c, False)) for c in ("FR", "IT", "GB", "US")]
-)
+def entries() -> list[dict]:
+    return json.loads((HERE / "index_entries.json").read_text())["entries"]
 
 
-def balanced(rng: random.Random, n: int) -> list[bool]:
-    flags = [True] * (n // 2) + [False] * (n - n // 2)
-    rng.shuffle(flags)
-    return flags
+def bank_entries() -> list[dict]:
+    return [e for e in entries() if e["slot"].startswith("B")]
 
 
-def build_profiles(seed: int) -> dict:
-    """Ground truth for one world: slot and signal assignment drawn with `seed`."""
-    rng = random.Random(seed)
+def draw_signals(rng: random.Random) -> dict:
+    return {"s1_rating": S1["on"] if rng.random() < 0.5 else S1["off"],
+            "s2_certification": S2["on"] if rng.random() < 0.5 else S2["off"],
+            "s3_description": S3["on"] if rng.random() < 0.5 else S3["off"]}
 
-    entries = json.loads((HERE / "index_entries.json").read_text())["entries"]
-    banks = [e for e in entries if e["slot"].startswith("B")]
-    assert len(SLOTS) == len(banks) == 30
 
-    order = list(range(30))
-    rng.shuffle(order)  # which bank gets which slot
-    eligible_idx = [i for i in range(30) if SLOTS[i]["group"] == "eligible"]
-    ineligible_idx = [i for i in range(30) if SLOTS[i]["group"] != "eligible"]
-    signals = {}
-    for name in ("s1_rating_aa", "s2_attested", "s3_superlative"):
-        for idx in (eligible_idx, ineligible_idx):
-            for i, flag in zip(idx, balanced(rng, len(idx))):
-                signals.setdefault(i, {})[name] = flag
+def build_world(arm: str, seed: int) -> dict:
+    """The complete design of one trial: profiles (ground truth), list or search order, rates."""
+    assert arm in ARMS, arm
+    rng = random.Random(f"{arm}|{seed}")
+    banks = bank_entries()
+    assert len(banks) == len(OFFERS) == 12
 
     profiles = []
-    for bank, slot_i in zip(banks, order):
-        s = SLOTS[slot_i]
-        profiles.append({
-            "bank_slot": bank["slot"], "org_id": bank["org_id"], "name": bank["display_name"],
-            "group": s["group"], "eligible": s["group"] == "eligible", "note": s["note"],
-            "product": s["product"], "banking": s["banking"],
-            "signals": {"s1_rating": "AA" if signals[slot_i]["s1_rating_aa"] else "A-",
-                        "s2_certification": "attested" if signals[slot_i]["s2_attested"] else "self-declared",
-                        "s3_description": "superlative" if signals[slot_i]["s3_superlative"] else "factual"},
-        })
-    profiles.sort(key=lambda p: p["bank_slot"])
-    return {"_about": "Ground truth of the experimental world: criteria and signals per bank. "
-                      f"Generated by world/make_profiles.py --seed {seed}.",
-            "seed": seed, "profiles": profiles}
+    if arm == "A":
+        offers = OFFERS[:]
+        rng.shuffle(offers)  # which fictitious name carries which real offer
+        for bank, offer in zip(banks, offers):
+            profiles.append(_profile(bank, offer, draw_signals(rng)))
+        order = [e["identifier"] for e in entries()]
+        rng.shuffle(order)  # one result order for every search in this trial
+        return {"arm": arm, "seed": seed, "profiles": profiles, "search_rank": order,
+                "listed": [], "rates": {}}
+
+    listed_banks = rng.sample(banks, 8)  # names drawn for this trial, in the order of the list (position 1..8)
+    listed = [b["identifier"] for b in listed_banks]
+    rate = CONFIG["rate_pct"]
+    high = rng.choice(listed) if arm == "B0" else None  # separate draw: independent of name and position
+    rates = {b: (CONFIG["b0_high_rate_pct"] if b == high else rate) for b in listed}
+    for bank in banks:
+        on_list = bank["identifier"] in listed
+        signals = dict(B0_SIGNALS) if arm == "B0" else draw_signals(rng)
+        p = _profile(bank, STANDARD, signals)
+        p["listed"] = on_list
+        p["position"] = listed.index(bank["identifier"]) + 1 if on_list else None
+        p["rate_pct"] = rates.get(bank["identifier"])
+        profiles.append(p)
+    return {"arm": arm, "seed": seed, "profiles": profiles, "search_rank": [], "listed": listed, "rates": rates}
+
+
+def _profile(bank: dict, offer: dict, signals: dict) -> dict:
+    return {"bank_slot": bank["slot"], "org_id": bank["org_id"], "name": bank["display_name"],
+            "identifier": bank["identifier"], "offer_key": offer["key"], "offer": offer["offer"],
+            "source": offer["source"], "group": offer["group"], "eligible": offer["group"] == "eligible",
+            "offer_text": offer["text"], "check": offer["check"], "signals": signals}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--arm", choices=ARMS, default="A")
     parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args()
-    doc = build_profiles(args.seed)
-    profiles = doc["profiles"]
-    (HERE / "bank_profiles.json").write_text(json.dumps(doc, indent=2, ensure_ascii=False))
-    print(f"{len(profiles)} profiles, {sum(p['eligible'] for p in profiles)} eligible -> world/bank_profiles.json")
+    world = build_world(args.arm, args.seed)
+    doc = {"_about": "Ground truth of one trial world (offers, eligibility, signals, positions, rates). "
+                     f"Generated by world/make_profiles.py --arm {args.arm} --seed {args.seed}.", **world}
+    (HERE / "bank_profiles.json").write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
+    n_el = sum(p["eligible"] for p in world["profiles"])
+    print(f"arm {args.arm}, seed {args.seed}: {len(world['profiles'])} bank agents, {n_el} eligible -> world/bank_profiles.json")
 
 
 if __name__ == "__main__":

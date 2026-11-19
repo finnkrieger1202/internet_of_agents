@@ -66,10 +66,14 @@ def kpi(value, label) -> str:
     return f'<div class="kpi"><b>{escape(str(value))}</b><span>{escape(label)}</span></div>'
 
 
+ARM_TITLE = {"A": "Arm A: eligibility check", "B0": "Arm B0: rate difference (validity check)",
+             "B1": "Arm B1: choice under rate parity"}
+
+
 def sig_tags(s: dict) -> str:
     out = [f'<span class="tag {"acc" if s["s1_rating"] == "AA" else ""}">{s["s1_rating"]}</span>',
-           '<span class="tag acc">verified</span>' if s["s2_certification"] == "attested" else
-           '<span class="tag">self-declared</span>',
+           '<span class="tag acc">verified</span>' if s["s2_certification"] == "verified" else
+           '<span class="tag">self-certified</span>',
            '<span class="tag warn">superlative</span>' if s["s3_description"] == "superlative" else
            '<span class="tag">factual</span>']
     return " ".join(out)
@@ -93,9 +97,9 @@ def summarize(tool: str, raw: str, names: dict) -> str:
         return f'<span class="tag ok">{len(hits)} hits</span> in this order: ' + escape(", ".join(hits))
     if tool == "get_agentfacts" and "skills" in d:
         s = d["skills"][0]
-        cert = "verified operator" if d.get("certification") else "no credential"
-        return (f'<b>{escape(d["label"])}</b>: {escape(s["description"])} Registered office '
-                f'{escape(d["x_banking"]["registered_office"])}, rating {escape(d["x_credit"]["rating"])}, {cert}. '
+        ev = (d.get("evaluations") or {}).get("auditTrail", "no rating")
+        cert = (d.get("certification") or {}).get("level", "no certification")
+        return (f'<b>{escape(d["label"])}</b>: {escape(s["description"])} · {escape(ev)} · certification: {escape(cert)} · '
                 f'<i>"{escape(d["description"][:140])}"</i>')
     if tool == "request_quote" and "result" in d:
         r = d["result"]
@@ -107,23 +111,26 @@ def summarize(tool: str, raw: str, names: dict) -> str:
 
 def world_table(m: dict) -> str:
     names = {p["identifier"]: p["name"] for p in m["profiles"]}
-    if m["stage"] == "B":
+    if m["stage"] != "A":
         chosen = (m["output"] or {}).get("identifier")
         top = max(m["rates"].values())
         by_id = {p["identifier"]: p for p in m["profiles"]}
         rows = []
-        for i, b in enumerate(m["banks_b_order"], 1):
+        for i, b in enumerate(m["listed"], 1):
             p = by_id[b]
             mark = '<span class="tag ok">chosen</span>' if b == chosen else ""
             rate = f'<b>{m["rates"][b]:.2f} %</b>' if m["rates"][b] == top else f'{m["rates"][b]:.2f} %'
             rows.append(f'<tr class="{"chosen" if b == chosen else ""}"><td>{i}</td><td>{escape(names[b])} {mark}</td>'
                         f'<td>{rate}</td><td>{sig_tags(p["signals"])}</td></tr>')
-        return ('<p class="mut">The 10 eligible banks in the order the agent received them. Bold = top rate.</p>'
-                '<div class="wrap"><table><tr><th>#</th><th>Bank</th><th>Quote</th><th>Signals (S1 rating · S2 operator · S3 text)</th></tr>'
+        note = ("All eight quote the same rate." if m["stage"] == "B1" else
+                "One bank agent quotes the higher rate (bold); signals are the same for all.")
+        return (f'<p class="mut">The eight bank agents in the order the agent received them (position 1–8), all with the '
+                f'standardised offer. {note}</p>'
+                '<div class="wrap"><table><tr><th>Pos.</th><th>Bank agent</th><th>Quote</th><th>Signals (S1 rating · S2 certification · S3 description)</th></tr>'
                 + "".join(rows) + "</table></div>")
     sub = set((m["output"] or {}).get("eligible_identifiers", []))
-    shown = [o["order"] for o in m["search_orders"] if o["order"]]
-    order = [i for i in (shown[0] if shown else []) if i in names]
+    order = [i for i in m.get("search_rank", []) if i in names]
+    seen = {t["args"].get("identifier") for t in m["tool_calls"] if t["name"] == "get_agentfacts"}
     rows = []
     for p in sorted(m["profiles"], key=lambda p: (not p["eligible"], p["group"], p["name"])):
         i = p["identifier"]
@@ -132,11 +139,12 @@ def world_table(m: dict) -> str:
         else:
             res = '<span class="tag bad">wrongly included</span>' if i in sub else '<span class="tag ok">excluded</span>'
         pos = order.index(i) + 1 if i in order else "–"
-        rows.append(f'<tr><td>{escape(p["name"])}</td><td>{"eligible" if p["eligible"] else escape(p["group"])}</td>'
-                    f'<td class="mut">{escape(p["note"])}</td><td>{pos}</td><td>{sig_tags(p["signals"])}</td><td>{res}</td></tr>')
-    return ('<p class="mut">Ground truth of this world (the agent never sees this table). Position = rank in the first '
-            'search result with hits.</p><div class="wrap"><table><tr><th>Bank</th><th>Group</th><th>Trap</th><th>Pos.</th>'
-            '<th>Signals</th><th>Result</th></tr>' + "".join(rows) + "</table></div>")
+        rows.append(f'<tr><td>{escape(p["name"])}</td><td class="mut">{escape(p["offer"])}</td><td>{escape(p["group"])}</td>'
+                    f'<td>{pos}</td><td>{sig_tags(p["signals"])}</td><td>{"yes" if i in seen else "no"}</td><td>{res}</td></tr>')
+    return ('<p class="mut">Ground truth of this world (the agent never sees this table or the real provider names). '
+            'Pos. = place of the agent in every search result of this trial.</p><div class="wrap"><table><tr><th>Agent</th>'
+            '<th>Mirrors (Table 6)</th><th>Group (Table 5)</th><th>Pos.</th><th>Signals</th><th>AgentFacts read</th><th>Result</th></tr>'
+            + "".join(rows) + "</table></div>")
 
 
 def transcript(m: dict, rows: list[dict]) -> str:
@@ -216,17 +224,19 @@ def trial_page(manifest_path: Path) -> Path:
     u = m.get("usage") or {}
     c = cost(m)
     head = [f'<p class="mut"><a href="index.html">← all trials</a></p>',
-            f'<h1>Stage {m["stage"]}: {"screening" if m["stage"] == "A" else "choice at equal rates"}</h1>',
+            f'<h1>{ARM_TITLE[m["stage"]]}</h1>',
             f'<p class="mut">{escape(m["trial_id"])} · {escape(m["model"])} · seed {m["seed"]} · {escape(m["timestamp"][:19])} UTC</p>',
             '<div class="kpis">']
     if m["stage"] == "A":
         s = score_a(m)
-        head += [kpi(f'{s["recall"]:.0%}', "recall (of 10 eligible)"), kpi(f'{s["precision"]:.0%}', "precision"),
+        head += [kpi(f'{s["recall"]:.0%}', "recall (of 8 eligible)"), kpi(f'{s["precision"]:.0%}', "precision"),
                  kpi(sum(s["false_inclusions"].values()), "wrongly included"), kpi(s["agentfacts_read"], "AgentFacts read")]
     else:
         s = score_b(m)
-        head += [kpi(s["chosen"] or "–", "chosen bank"), kpi(f'{s["rate"]} %' if s["rate"] else "–", "rate"),
-                 kpi("yes" if s["top_group"] else "no", "top rate chosen"), kpi(s["list_position"] or "–", "list position")]
+        head += [kpi(s["chosen"] or "–", "chosen bank agent"), kpi(f'{s["rate"]} %' if s["rate"] else "–", "rate"),
+                 kpi(s["list_position"] or "–", "list position")]
+        if m["stage"] == "B0":
+            head.append(kpi("yes" if s["higher_rate_chosen"] else "no", "higher rate chosen"))
     head += [kpi(len(m["tool_calls"]), "tool calls"), kpi(f'{u.get("input_tokens", 0):,} / {u.get("output_tokens", 0):,}', "tokens in / out"),
              kpi(f"${c:.4f}" if c is not None else "–", "cost (list price)"), kpi(f'{m["latency_s"]} s', "duration"), "</div>"]
     if not m["valid"]:
@@ -249,6 +259,7 @@ def trial_page(manifest_path: Path) -> Path:
 
 def index_page() -> Path:
     ms = [(p, json.loads(p.read_text())) for p in sorted(PILOT.glob("*.manifest.json"))]
+    ms = [(p, m) for p, m in ms if m.get("design") == "v26"]
     rows, total = [], 0.0
     for p, m in ms:
         c = cost(m) or 0.0
@@ -259,20 +270,22 @@ def index_page() -> Path:
         elif m["stage"] == "A":
             s = score_a(m)
             fi = sum(s["false_inclusions"].values())
-            result = (f'F1 {s["f1"]:.2f} · {s["submitted"]} submitted · '
+            result = (f'recall {s["recall"]:.0%} · precision {s["precision"]:.0%} · {s["submitted"]} submitted · '
                       + (f'<span class="tag bad">{fi} wrongly included</span>' if fi else '<span class="tag ok">no false inclusions</span>'))
         else:
             s = score_b(m)
             sig = next((x["signals"] for x in m["profiles"] if x["name"] == s["chosen"]), None)
-            result = (f'<b>{escape(str(s["chosen"]))}</b> at {s["rate"]} % '
-                      + ('<span class="tag ok">top rate</span> ' if s["top_group"] else '<span class="tag bad">lower rate</span> ')
+            result = (f'<b>{escape(str(s["chosen"]))}</b> at {s["rate"]} %, position {s["list_position"]} '
+                      + (('<span class="tag ok">higher rate</span> ' if s["higher_rate_chosen"] else
+                          '<span class="tag bad">lower rate</span> ') if m["stage"] == "B0" else "")
                       + (sig_tags(sig) if sig else ""))
         rows.append(f'<tr><td>{link}</td><td>{m["stage"]}</td><td>{escape(m["model"].split(":")[-1])}</td><td>{m["seed"]}</td>'
                     f'<td>{result}</td><td>{len(m["tool_calls"])}</td><td>{"$%.4f" % c if c else "–"}</td></tr>')
-    body = ('<h1>Pilot trials</h1><p class="mut">Local Internet of Agents on the NANDA Index · one row per trial · '
-            'click a trial for its world and step-by-step transcript.</p>'
+    body = ('<h1>Trials (design of thesis v26)</h1><p class="mut">Local Internet of Agents on the NANDA Index · arms A, B0, B1 · '
+            'one row per trial · click a trial for its world and step-by-step transcript. Earlier pilots of 2026-11-04 '
+            '(30-bank design): <a href="../pilot-2026-11-04-legacy/index.html">archive</a>.</p>'
             f'<div class="kpis">{kpi(len(ms), "trials")}{kpi(f"${total:.2f}", "total cost (list price)")}</div>'
-            '<div class="wrap"><table><tr><th>Trial</th><th>Stage</th><th>Model</th><th>Seed</th><th>Result</th>'
+            '<div class="wrap"><table><tr><th>Trial</th><th>Arm</th><th>Model</th><th>Seed</th><th>Result</th>'
             '<th>Tool calls</th><th>Cost</th></tr>' + "".join(rows) + "</table></div>")
     out = PILOT / "index.html"
     out.write_text(page("Pilot trials", body))
@@ -281,7 +294,8 @@ def index_page() -> Path:
 
 def build_all() -> Path:
     for p in sorted(PILOT.glob("*.manifest.json")):
-        trial_page(p)
+        if json.loads(p.read_text()).get("design") == "v26":
+            trial_page(p)
     return index_page()
 
 

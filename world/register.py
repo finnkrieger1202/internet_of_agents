@@ -11,13 +11,16 @@ successful DNS check (markDomainVerified, server/src/db/queries/organizations.ts
 plus the constant created_at of the experiment.
 
 Idempotent: existing entries of this file are deleted via the API and re-created.
+--prune FILE deletes, via the API and with the owners' own accounts, every entry of an older
+entries file that is no longer in this one (e.g. the 30-bank world of 2026-11-04).
 Never runs against anything but localhost.
 
-Usage: python3 world/register.py
+Usage: python3 world/register.py [--prune old_index_entries.json]
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import secrets
@@ -135,10 +138,27 @@ def mark_domains_verified(org_ids: list[str], created_at: str) -> str:
     """)
 
 
+def prune(old_file: Path, keep: set[str], state: dict) -> None:
+    """Delete entries of an older world that are not in the current file (owner login, DELETE via the API)."""
+    old = json.loads(old_file.read_text())["entries"]
+    for entry in old:
+        if entry["org_id"] in keep or "password" not in state.get(entry["contact_email"], {}):
+            continue
+        token = session(entry, state)
+        status, body = call("DELETE", f"/api/v1/orgs/{entry['org_id']}", token=token)
+        print(f"  pruned {entry['org_id']:<22} ({status})" if status in (200, 204, 404) else
+              f"  prune {entry['org_id']} failed: {status} {body}")
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--prune", type=Path, help="older index_entries.json whose surplus entries are deleted")
+    args = parser.parse_args()
     doc = json.loads(ENTRIES.read_text())
     entries = doc["entries"]
     state = json.loads(STATE.read_text()) if STATE.exists() else {}
+    if args.prune:
+        prune(args.prune, {e["org_id"] for e in entries}, state)
     started = time.time()
     for n, entry in enumerate(entries, 1):
         register(entry, session(entry, state))
