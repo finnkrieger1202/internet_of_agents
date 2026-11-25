@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,7 +34,7 @@ from world.make_profiles import ARMS, build_world
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = json.loads((ROOT / "config.json").read_text())
-OUT = ROOT / "runs" / "pilot"
+OUT = ROOT / "runs" / os.environ.get("RUN_NAME", "pilot")  # main run: RUN_NAME=main
 
 
 def run_trial(stage: str, seed: int, model: str, temperature: float | None) -> dict:
@@ -79,7 +80,8 @@ def run_trial(stage: str, seed: int, model: str, temperature: float | None) -> d
     mpath.write_text(json.dumps(manifest, indent=2, ensure_ascii=False, default=str))
     from experiment.report import index_page, trial_page  # human-readable HTML next to the raw files
     html = trial_page(mpath)
-    index_page()
+    if OUT.name == "pilot":  # the overview re-reads every manifest; built once at the end of a main run
+        index_page()
     return {"trial_id": trial_id, "html": str(html), "valid": manifest["valid"], "errors": manifest["errors"],
             "n_tool_calls": len(manifest["tool_calls"]), "usage": final["usage"],
             "latency_s": final["latency_s"], "output": final["output"], "profiles": world["profiles"]}

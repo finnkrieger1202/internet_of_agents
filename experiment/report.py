@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 from html import escape, unescape
@@ -20,7 +21,7 @@ from pathlib import Path
 from experiment.score_pilot import score_a, score_b
 
 ROOT = Path(__file__).resolve().parent.parent
-PILOT = ROOT / "runs" / "pilot"
+PILOT = ROOT / "runs" / os.environ.get("RUN_NAME", "pilot")
 PRICES = json.loads((ROOT / "config.json").read_text()).get("prices_usd_per_mtok", {})
 
 CSS = """
