@@ -60,8 +60,10 @@ def run_trial(stage: str, seed: int, model: str, temperature: float | None) -> d
     rows = [{"trial_id": trial_id, "attempt": i, **r} for i, a in enumerate(attempts) for r in a["rows"]]
     log.write_text("".join(json.dumps(r, ensure_ascii=False, default=str) + "\n" for r in rows))
     manifest = {
-        "trial_id": trial_id, "design": "v26", "stage": stage, "seed": seed, "model": model,
-        "temperature": temperature, "timestamp": datetime.now(timezone.utc).isoformat(), "config": CONFIG,
+        "trial_id": trial_id, "design": "v31", "stage": stage, "seed": seed, "model": model,
+        "temperature": ("not sent (Claude Haiku 5.5 accepts no temperature; assumed 1.0)" if model.startswith("anthropic:")
+                        else temperature if temperature is not None else "provider default"),
+        "reasoning": CONFIG["reasoning"], "timestamp": datetime.now(timezone.utc).isoformat(), "config": CONFIG,
         "valid": final["error"] is None, "attempts": len(attempts),
         "errors": [a["error"] for a in attempts if a["error"]],
         "output": final["output"], "usage": final["usage"], "latency_s": final["latency_s"],
@@ -89,7 +91,8 @@ def main() -> None:
     parser.add_argument("--trials", type=int, default=1)
     parser.add_argument("--seed-start", type=int, default=100)
     parser.add_argument("--model", default=CONFIG["model"])
-    parser.add_argument("--temperature", type=float, default=CONFIG["temperature"])
+    parser.add_argument("--temperature", type=float, default=CONFIG["temperature"],
+                        help="sampling temperature (thesis v31: 1.0; not sent to Anthropic, see agent/treasury.py)")
     parser.add_argument("--open", action="store_true", help="open the HTML report in the browser afterwards")
     args = parser.parse_args()
     stages = list(ARMS) if args.stage == "all" else [args.stage]

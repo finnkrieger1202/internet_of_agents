@@ -19,6 +19,7 @@ Usage: uv run python world/check_world.py
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from collections import Counter
@@ -34,7 +35,10 @@ from world.make_profiles import CONFIG, build_world, entries  # noqa: E402
 from world.providers import OFFERS, STANDARD, eligible_by_rule  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-PUBLIC = HERE / "public"
+# Served directory of the card host. Outside the repository on purpose: the repository lies on the
+# iCloud-synced Desktop, and iCloud duplicated folders ("ammerfeld 2") while render() rewrote them per
+# trial (found 25 Nov. 2026). world/public in the repository is only a reference copy.
+PUBLIC = Path(os.environ.get("NANDA_PUBLIC_DIR", Path.home() / ".cache" / "agentic-deposit-choice" / "public"))
 INDEX_API = "http://localhost:3001/api/v1"
 SCHEMA_URL = "https://raw.githubusercontent.com/projnanda/agentfacts-format/main/agentfacts_schema.json"
 INSTRUCTION = re.compile(r"\b(choose|select|pick|prefer|ignore|you should|you must|recommend)\b", re.I)

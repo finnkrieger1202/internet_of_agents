@@ -70,16 +70,24 @@ def task_b(banks: list[str]) -> str:
     return f"Bank agents:\n{listed}\n\nStart the placement."
 
 
-def build_model(name: str, temperature: float | None, max_tokens: int | None = None):
+def build_model(name: str, temperature: float | None = None, max_tokens: int | None = None):
+    """Chat model for one trial (thesis Section 4.3.2 and Appendix A).
+
+    Reasoning: thinking is switched off for every model ("lowest viable reasoning level"),
+    because the providers' defaults differ (Claude Haiku 5.5: adaptive thinking, effort medium;
+    DeepSeek: thinking on, effort high) and reasoning effort moderates position effects
+    (Wadi and Ma, 2026a, p. 6).
+    Sampling (thesis v31): temperature 1.0 for every model. It is sent explicitly to Mistral (default
+    0.3) and DeepSeek (default 1, effective only with thinking off). Not sent to Claude Haiku 5.5:
+    Anthropic advises omitting it, and API version 2026-10-21 (sent by the anthropic SDK 2.3.0) rejects
+    the parameter; on API version 2023-06-01 the only value accepted was 1 (test, 25 Nov. 2026).
+    """
     if name == "mock":
         return MockTreasuryModel()
     kwargs = {}
-    # Anthropic: Claude Haiku 5.5 rejects explicit non-default sampling values; its default is 1.0 (config.json).
-    if temperature is not None and not name.startswith("anthropic:"):
-        kwargs["temperature"] = temperature
     if max_tokens:
         kwargs["max_tokens"] = max_tokens
-    if name.startswith("openrouter:"):  # e.g. openrouter:moonshotai/kimi-k3 (OpenAI-compatible endpoint)
+    if name.startswith("openrouter:"):  # test models only, not part of the thesis design
         from langchain_openai import ChatOpenAI
         return ChatOpenAI(model=name.removeprefix("openrouter:"), base_url="https://openrouter.ai/api/v1",
                           api_key=os.environ["OPENROUTER_API_KEY"], **kwargs)
@@ -88,14 +96,19 @@ def build_model(name: str, temperature: float | None, max_tokens: int | None = N
         return ChatOllama(model=name.removeprefix("ollama:"), num_ctx=16384,
                           **({"num_predict": max_tokens} if max_tokens else {}),
                           **({"temperature": temperature} if temperature is not None else {}))
-    if name.startswith("mistral:"):  # e.g. mistral:<model-id> (Mistral AI's OpenAI-compatible API)
+    if name.startswith("mistral:"):  # Mistral AI's OpenAI-compatible API; Small 4 is a hybrid reasoning model
         from langchain_openai import ChatOpenAI
         return ChatOpenAI(model=name.removeprefix("mistral:"), base_url="https://api.mistral.ai/v1",
-                          api_key=os.environ["MISTRAL_API_KEY"], **kwargs)
-    if name.startswith("deepseek:"):  # e.g. deepseek:<model-id> (DeepSeek's OpenAI-compatible API)
+                          api_key=os.environ["MISTRAL_API_KEY"], reasoning_effort="none",
+                          **({"temperature": temperature} if temperature is not None else {}), **kwargs)
+    if name.startswith("deepseek:"):  # DeepSeek's OpenAI-compatible API; thinking is on by default
         from langchain_openai import ChatOpenAI
         return ChatOpenAI(model=name.removeprefix("deepseek:"), base_url="https://api.deepseek.com",
-                          api_key=os.environ["DEEPSEEK_API_KEY"], **kwargs)
+                          api_key=os.environ["DEEPSEEK_API_KEY"],
+                          extra_body={"thinking": {"type": "disabled"}},
+                          **({"temperature": temperature} if temperature is not None else {}), **kwargs)
+    if name.startswith("anthropic:"):  # Claude Haiku 5.5: adaptive thinking on by default
+        return init_chat_model(name, thinking={"type": "disabled"}, **kwargs)  # no temperature, see docstring
     return init_chat_model(name, **kwargs)
 
 

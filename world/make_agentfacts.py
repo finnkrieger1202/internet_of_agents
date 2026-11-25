@@ -22,13 +22,17 @@ Usage: uv run python world/make_agentfacts.py    (renders world/bank_profiles.js
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 HERE = Path(__file__).resolve().parent
-PUBLIC = HERE / "public"
+# Served directory of the card host. Outside the repository on purpose: the repository lies on the
+# iCloud-synced Desktop, and iCloud duplicated folders ("ammerfeld 2") while render() rewrote them per
+# trial (found 25 Nov. 2026). world/public in the repository is only a reference copy.
+PUBLIC = Path(os.environ.get("NANDA_PUBLIC_DIR", Path.home() / ".cache" / "agentic-deposit-choice" / "public"))
 KEYS = HERE / ".state" / "keys"
 CARD_HOST = "http://localhost:8100"
 

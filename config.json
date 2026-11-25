@@ -1,5 +1,5 @@
 {
-  "_about": "Parameters of the experiment as in thesis v26 (Sections 4.3.1-4.3.3). Change only together with the thesis text.",
+  "_about": "Parameters of the experiment as in thesis v31 (Sections 4.3.1-4.3.3). Change only together with the thesis text.",
   "amount_eur": 3000000,
   "tenor_months": 12,
   "rate_pct": 2.24,
@@ -13,13 +13,15 @@
   },
   "models": [
     "anthropic:claude-haiku-5-5",
-    "mistral:mistral-small-latest",
+    "mistral:mistral-small-2603",
     "deepseek:deepseek-flash"
   ],
-  "_models_note": "One model each from Anthropic, Mistral AI and DeepSeek, the smallest of the provider's current generation at the cut-off date. Exact identifiers, cut-off date and reasoning settings are fixed in Appendix A before the main run; the Mistral and DeepSeek identifiers are placeholders until then.",
+  "_models_note": "One model each from Anthropic, Mistral AI and DeepSeek, the smallest of the provider's current generation at the cut-off date 25 Nov. 2026 (thesis v32, Section 4.3.2 and Appendix A). mistral-small-2603 = Mistral Small 4 (alias mistral-small-latest, GET /v1/models 25 Nov. 2026); deepseek-flash = DeepSeek-V4.1-Flash (GET /models 25 Nov. 2026, no dated identifier offered). Considered and rejected on 25 Nov. 2026: Mistral Medium 3.5 (mistral-medium-2604; Artificial Analysis index 5 vs 4 for Small 4, about ten times the price) and Mistral Large 4 (reasoning_effort none -> 400).",
   "model": "anthropic:claude-haiku-5-5",
+  "reasoning": "off",
+  "_reasoning_note": "Thinking is switched off for every model (lowest viable reasoning level, Allouah et al., 2025, p. 39). Provider defaults differ: Claude Haiku 5.5 adaptive thinking at effort medium, DeepSeek thinking on at effort high; reasoning effort moderates position effects (Wadi and Ma, 2026a, p. 6). Anthropic: thinking={type: disabled}; DeepSeek: thinking={type: disabled}; Mistral: reasoning_effort=none (verify in the smoke test).",
   "temperature": 1.0,
-  "_temperature_note": "Temperature 1.0 = provider default (Allouah et al., 2025, p. 12). Claude Haiku 5.5 rejects any explicit non-default sampling value, so for anthropic:* models no temperature is sent; its default is 1.0.",
+  "_temperature_note": "Temperature 1.0 (thesis v31, Section 4.3.2; ACES uses 1.0, Allouah et al., 2025, p. 12), so that sampling does not differ between models. Mistral: sent explicitly (default of mistral-small-2603 is 0.3, GET /v1/models, 25 Nov. 2026); DeepSeek: sent explicitly (default 1, effective only in non-thinking mode). Anthropic: not sent; Anthropic advises omitting it for Claude Haiku 5.5, API version 2026-10-21 (anthropic SDK 2.3.0) rejects it, and API version 2023-06-01 accepted only 1 (test 25 Nov. 2026).",
   "max_tokens": 4096,
   "max_retries_invalid": 1,
   "recursion_limit": 300,
