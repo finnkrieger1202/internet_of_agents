@@ -281,7 +281,7 @@ def report(manifests: list[dict], boot: int = 500) -> dict:
         if df["model"].nunique() >= 2 and len(out.get("B1", {})) >= 2:
             print("\n=== H3 · model comparison ===")
             bs = paired_bootstrap(df[df["model"].isin(out["B1"])], boot)
-            for s in SIGNALS:
+            for s in (SIGNALS if not bs.empty else []):  # --boot 0: no bootstrap intervals
                 parts = []
                 for mdl, g in bs.groupby("model"):
                     lo, hi = np.percentile(g[s], [2.5, 97.5])
