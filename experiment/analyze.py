@@ -23,7 +23,7 @@ Comparability (arm B1, descriptive, thesis v29): to compare with studies that re
             were retrieved, per position, and the share of trials in which all eight were inspected.
 Robustness (thesis v32, 4.3.5): the B1 model re-estimated on the choice sets in which the agent retrieved the
             AgentFacts of all eight bank agents (signals can only matter if they were seen).
-Not yet implemented (planned in 4.3.5): Hausman-McFadden IIA test, mixed logit robustness check.
+IIA checks (Hausman-McFadden test, mixed logit) of Section 4.3.5: see experiment/robustness.py.
 
 Usage: uv run python -m experiment.analyze [--runs runs/pilot] [--boot 500]
 """
@@ -291,7 +291,7 @@ def report(manifests: list[dict], boot: int = 500) -> dict:
             print(f"   supplementary pooled LR test (interactions vs. common coefficients): LR = {t['lr']:.2f}, "
                   f"df = {t['df']}, p = {t['p']:.4f}  (reference model {t['reference_model']})")
             out["H3"] = {"bootstrap": bs, "pooled": t}
-    print("\nNot yet implemented: Hausman-McFadden IIA test and mixed logit robustness check (Section 4.3.5).")
+    print("\nIIA checks (Hausman-McFadden, mixed logit): python -m experiment.robustness")
     return out
 
 
