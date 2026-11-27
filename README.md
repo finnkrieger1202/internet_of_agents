@@ -86,7 +86,7 @@ uv run python experiment/figures_b1.py runs/main                  # Figures 2 an
 uv run python experiment/sensitivity_simulation_B1.py             # Appendix D, Table 13
 ```
 
-Files per trial in `runs/main/`: `<trial_id>.jsonl` (complete message history with all tool calls), `.manifest.json` (seed, model and settings, generated bank agents with their signals, order of the list, quotes, output, tokens) and `.html` (readable report). `runs/` is not tracked in git because of its size (about 112 MB for the main run); the stored trials of the main run are available from the author on request. Pilots are in `runs/pilot/`; the earlier 30-bank design is on branch `legacy-30-banks`.
+Files per trial in `runs/main/`: `<trial_id>.jsonl` (complete message history with all tool calls), `.manifest.json` (seed, model and settings, generated bank agents with their signals, order of the list, quotes, output, tokens) and `.html` (readable report). `runs/` is not tracked in git because of its size (about 112 MB for the main run); the stored trials of the main run are archived on Zenodo: [doi:10.5281/zenodo.24586774](https://doi.org/10.5281/zenodo.24586774) (unzip `main_run_2026-11-25.zip` into `runs/`). Pilots are in `runs/pilot/`; the earlier 30-bank design is on branch `legacy-30-banks`.
 
 ## License
 
