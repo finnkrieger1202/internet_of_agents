@@ -1,4 +1,4 @@
-"""Figures 2 and 3 of the thesis (Section 4.4.2) from the main run (design v31).
+"""Figures 6 and 7 of the thesis (Section 4.4.2) from the main run (design v31).
 
 Usage: python experiment/figures_b1.py [RUNS_DIR] [OUT_DIR]  (defaults: runs/main, runs/main/analysis)"""
 import sys
@@ -29,7 +29,7 @@ def style(ax):
     ax.axhline(12.5, color=MUTED, lw=0.9, ls=(0, (4, 3)))
 
 
-# ---- Figure 2: choice rate with and without each signal
+# ---- Figure 6: choice rate with and without each signal
 fig, axes = plt.subplots(1, 3, figsize=(15 * CM, 6.4 * CM), sharey=True)
 titles = {"s1": "S1: AA rating", "s2": "S2: verified operator", "s3": "S3: superlative description"}
 w = 0.36
@@ -53,7 +53,7 @@ fig.legend(handles=[Patch(color=GRAY, label="without signal"), Patch(color="#2a7
 fig.tight_layout(rect=(0, 0.07, 1, 1))
 fig.savefig(OUT / "Abbildung_B1-Signale.png", dpi=300); fig.savefig(OUT / "Abbildung_B1-Signale.pdf")
 
-# ---- Figure 3: choice share by list position
+# ---- Figure 7: choice share by list position
 fig, ax = plt.subplots(figsize=(15 * CM, 6.6 * CM))
 style(ax)
 w = 0.26

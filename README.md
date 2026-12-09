@@ -13,7 +13,7 @@ A local, reproducible **Internet of Agents** built on the real **NANDA Index**, 
 | Main run of 25 Nov. 2026, 09:53–12:24 UTC (1,050 trials) | `e0902a8` (branch `design-v26`) |
 | IIA checks: Hausman-McFadden tests, mixed logit (Appendix E) | `ab79537` (branch `analysis-ch4`) |
 | Exact binomial tests, paired bootstrap of model differences (Sections 4.4.2–4.4.3, Appendix E) | `d35649e` (branch `analysis-ch4`) |
-| Figures 2 and 3 (Section 4.4.2) | `203a438` (branch `analysis-ch4`) |
+| Figures 6 and 7 (Section 4.4.2) | `203a438` (branch `analysis-ch4`) |
 | NANDA Index reference implementation (submodule `vendor/nanda-index-v2`) | `1c9752f` |
 
 Models (Table 10): `claude-haiku-5-5` (Anthropic, thinking disabled, temperature not sent), `deepseek-flash` (DeepSeek-V4.1-Flash, thinking disabled, temperature 1.0), `mistral-small-2603` (Mistral Small 4, `reasoning_effort` none, temperature 1.0); at most 4,096 output tokens per call and 300 agent steps per trial. Seeds: 1–50 in arms A and B0, 1–250 in arm B1, identical for all models.
@@ -82,11 +82,11 @@ git checkout analysis-ch4
 uv run python -m experiment.analyze --runs runs/main              # H1, B0, H2/H2a/H2b (conditional logit, LR tests), H3 (pooled LR test)
 uv run python -m experiment.paired_tests --runs runs/main         # exact binomial tests, paired bootstrap (Table 15)
 uv run python -m experiment.robustness --runs runs/main           # Hausman-McFadden tests, mixed logit (Appendix E)
-uv run python experiment/figures_b1.py runs/main                  # Figures 2 and 3 -> runs/main/analysis/
+uv run python experiment/figures_b1.py runs/main                  # Figures 6 and 7 -> runs/main/analysis/
 uv run python experiment/sensitivity_simulation_B1.py             # Appendix D, Table 13
 ```
 
-Files per trial in `runs/main/`: `<trial_id>.jsonl` (complete message history with all tool calls), `.manifest.json` (seed, model and settings, generated bank agents with their signals, order of the list, quotes, output, tokens) and `.html` (readable report). `runs/` is not tracked in git because of its size (about 112 MB for the main run); the stored trials of the main run are archived on Zenodo: [doi:10.5281/zenodo.24586774](https://doi.org/10.5281/zenodo.24586774) (unzip `main_run_2026-11-25.zip` into `runs/`). Pilots are in `runs/pilot/`; the earlier 30-bank design is on branch `legacy-30-banks`.
+Files per trial in `runs/main/`: `<trial_id>.jsonl` (complete message history with all tool calls), `.manifest.json` (seed, model and settings, generated bank agents with their signals, order of the list, quotes, output, tokens) and `.html` (readable report). `runs/` is not tracked in git because of its size (about 112 MB for the main run); the stored trials of the main run are archived on Zenodo: [doi:10.5281/zenodo.24586774](https://doi.org/10.5281/zenodo.24586774) (unzip `main_run_2026-11-25.zip` into `runs/`). Pilot runs only tested the setup and are not part of the archive; the earlier 30-bank design is at commit `cdee50c`.
 
 ## License
 
